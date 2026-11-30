@@ -1,0 +1,32 @@
+{
+  "name": "foreign-press-reader",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24.15.0 <25" },
+  "scripts": {
+    "prepare:resources": "node scripts/prepare-resources.mjs",
+    "build": "npm run prepare:resources && npm run typecheck && vite build",
+    "typecheck": "tsc --noEmit",
+    "dev": "vite",
+    "start": "node --env-file-if-exists=.env server/index.mjs",
+    "test": "npm run prepare:resources && node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@fontsource/inter": "5.3.0",
+    "@fontsource/spectral": "5.3.0",
+    "express": "5.3.0",
+    "pdfjs-dist": "6.5.438",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tesseract.js": "6.0.1",
+    "tesseract.js-core": "6.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "24",
+    "@types/react": "19",
+    "@types/react-dom": "19",
+    "typescript": "5.9.3",
+    "vite": "8.3.8"
+  }
+}

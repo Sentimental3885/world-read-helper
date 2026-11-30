@@ -1,0 +1,11 @@
+node_modules/
+dist/
+data/
+.env
+.npm-cache/
+.tools/
+public/ocr/
+public/pdf/
+assets/dictionary.sqlite*
+assets/.cache/
+test-results/

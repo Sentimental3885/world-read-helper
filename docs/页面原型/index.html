@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>外刊学习助手</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="edition"><span>英语阅读</span><span>体验版</span></div>
+    <a class="brand" href="#reader">外刊学习助手</a>
+    <nav aria-label="主导航">
+      <a href="#shelf">书架</a><a href="#import">导入</a><a href="#reader">阅读器</a><a href="#words">生词本</a><a href="#calendar">打卡日历</a>
+    </nav>
+  </header>
+  <main>
+    <section id="shelf" data-page hidden>
+      <div class="row"><h1>我的书架</h1><a class="button primary" href="#import">＋ 导入文章</a></div>
+      <div id="shelf-items" class="ruled"></div>
+    </section>
+    <section id="import" data-page hidden>
+      <h1>导入文章</h1>
+      <p class="muted">粘贴英文正文，保留空行来区分段落。</p>
+      <form id="import-form" class="ruled">
+        <label>文章标题 <input name="title" maxlength="120" required></label>
+        <label>来源（选填） <input name="source" maxlength="120"></label>
+        <label>英文正文 <textarea name="body" rows="9" maxlength="30000" required></textarea></label>
+        <button class="primary" type="submit">保存并阅读 →</button>
+      </form>
+    </section>
+    <section id="reader" data-page>
+      <div class="row toolbar">
+        <a href="#shelf">← 书架</a><span id="progress" class="muted grow"></span>
+        <button id="settings-toggle" aria-expanded="false" aria-controls="settings">Aa 排版</button>
+      </div>
+      <div id="settings" class="row settings" hidden>
+        <label>字号 <select id="font-size"><option>16</option><option>18</option><option>20</option><option>22</option><option>24</option><option>28</option></select> px</label>
+        <label>行距 <select id="line-height"><option>1.5</option><option>1.75</option><option>2</option></select> 倍</label>
+      </div>
+      <div class="reader-layout" id="reader-layout">
+        <article>
+          <p class="eyebrow">英文原文</p>
+          <h1 id="article-title" lang="en"></h1>
+          <p id="article-dek" class="dek" lang="en"></p>
+          <div class="metadata"><span id="article-level" class="level"></span><span id="article-meta"></span></div>
+          <div class="row selection-tools"><span class="muted grow" id="selection-hint">划选英文查词，也可以点击示例词。</span><button id="lookup-selection">查所选词</button><button id="explain-selection">解析所选句</button></div>
+          <div id="article-body" lang="en"></div>
+          <div id="lookup" class="lookup" aria-live="polite" hidden>
+            <div class="row"><strong id="lookup-term" lang="en"></strong><button id="close-lookup" aria-label="关闭释义">×</button></div>
+            <p id="lookup-definition"></p>
+            <div class="row lookup-actions"><button id="save-word">＋ 收进生词本</button><button id="explain-context">AI 语境释义 →</button><button id="explain-sentence">解析整句 →</button></div>
+          </div>
+          <div class="row article-end"><button id="finish" class="primary">读完并打卡</button></div>
+        </article>
+        <aside id="ai-panel" class="ai-panel" aria-live="polite" hidden>
+          <div class="row"><h2 id="ai-title"></h2><button id="close-ai" aria-label="关闭解析">×</button></div>
+          <div id="ai-content"></div>
+        </aside>
+      </div>
+    </section>
+    <section id="words" data-page hidden>
+      <div class="row"><h1>生词本</h1><a href="#reader">回到阅读器 →</a></div>
+      <div class="row filters">
+        <label>搜索 <input id="word-search" type="search" placeholder="输入英文单词"></label>
+        <label>掌握度 <select id="mastery-filter"><option>全部</option><option>生疏</option><option>熟悉</option><option>已掌握</option></select></label>
+      </div>
+      <div id="word-items" class="ruled"></div>
+    </section>
+    <section id="calendar" data-page hidden>
+      <h1>打卡日历</h1>
+      <div class="calendar-layout ruled">
+        <div>
+          <div class="row"><button id="previous-month" aria-label="上个月">←</button><h2 id="month"></h2><button id="next-month" aria-label="下个月">→</button></div>
+          <div id="dates" class="dates"></div>
+        </div>
+        <div id="day-records" class="day-records" aria-live="polite"></div>
+      </div>
+    </section>
+    <p id="status" class="status" role="status"></p>
+  </main>
+</body>
+</html>
