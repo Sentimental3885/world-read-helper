@@ -1,7 +1,9 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
-import { AppError, createStore } from './store.mjs';
+import { InputError, response as contract } from '../shared/contracts.ts';
+import { AppError } from './errors.mjs';
+import { createStore } from './store.mjs';
 import { createAi } from './ai.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -28,20 +30,26 @@ app.use('/api', (_req, res, next) => {
   next();
 }, express.json({ limit: '38mb' }));
 
+function sendJson(res, matches, result, status = 200) {
+  if (!matches(result)) throw new Error(`响应不符合接口契约：${res.req.method} ${res.req.path}`);
+  return res.status(status).json(result);
+}
+
 app.get('/api/status', (_req, res) => res.json({ today: store.today(), aiConfigured: Boolean(apiKey) }));
-app.get('/api/articles', (_req, res) => res.json(store.listArticles()));
+app.get('/api/articles', (_req, res) => sendJson(res, contract.articleList, store.listArticles()));
 app.post('/api/articles', (req, res) => {
   const result = store.saveArticle(req.body);
-  res.status(result.reused ? 200 : 201).json(result);
+  sendJson(res, contract.savedArticle, result, result.reused ? 200 : 201);
 });
-app.get('/api/articles/:id', (req, res) => res.json(store.article(req.params.id)));
+app.get('/api/articles/:id', (req, res) => sendJson(res, contract.article, store.article(req.params.id)));
 app.get('/api/articles/:id/pdf', (req, res) => res.type('application/pdf').send(store.pdf(req.params.id)));
 app.delete('/api/articles/:id', (req, res) => {
   store.removeArticle(req.params.id);
   res.sendStatus(204);
 });
-app.put('/api/articles/:id/position', (req, res) => res.json(store.savePosition(req.params.id, req.body?.position)));
-app.post('/api/articles/:id/finish', (req, res) => res.json(store.complete(req.params.id)));
+app.put('/api/articles/:id/position', (req, res) =>
+  sendJson(res, contract.progress, store.savePosition(req.params.id, req.body?.position, req.body?.farthestPosition)));
+app.post('/api/articles/:id/finish', (req, res) => sendJson(res, contract.completion, store.complete(req.params.id)));
 app.get('/api/preferences', (_req, res) => res.json(store.prefs()));
 app.put('/api/preferences', (req, res) => {
   store.savePrefs(req.body);
@@ -49,7 +57,7 @@ app.put('/api/preferences', (req, res) => {
 });
 app.get('/api/dictionary', (req, res) => res.json(store.lookup(req.query.term)));
 app.get('/api/words', (_req, res) => res.json(store.listWords()));
-app.post('/api/words', (req, res) => res.json(store.addWord(req.body)));
+app.post('/api/words', (req, res) => sendJson(res, contract.savedWord, store.addWord(req.body)));
 app.patch('/api/words/:term', (req, res) => {
   store.setMastery(req.params.term, req.body?.mastery);
   res.sendStatus(204);
@@ -59,14 +67,16 @@ app.delete('/api/words/:term', (req, res) => {
   res.sendStatus(204);
 });
 app.get('/api/calendar', (req, res) => res.json(store.calendar(req.query.month)));
-app.post('/api/ai', async (req, res) => res.json(await explain(req.body)));
+app.get('/api/ai/consent', (_req, res) => sendJson(res, contract.aiConsent, store.aiConsent()));
+app.put('/api/ai/consent', (req, res) => sendJson(res, contract.aiConsent, store.saveAiConsent(req.body)));
+app.post('/api/ai', async (req, res) => sendJson(res, contract.explanation, await explain(req.body)));
 app.use('/api', (_req, _res, next) => next(new AppError(404, '接口不存在。', 'NOT_FOUND')));
 app.use(express.static(resolve(root, 'dist')));
 app.use((error, _req, res, next) => {
   if (res.headersSent) return next(error);
   if (error.type === 'entity.too.large') return res.status(413).json({ message: '文件或正文超过大小限制。', code: 'TOO_LARGE' });
   if (error.type === 'entity.parse.failed') return res.status(400).json({ message: '请求格式不正确。', code: 'INVALID_INPUT' });
-  if (error instanceof AppError) return res.status(error.status).json({ message: error.message, code: error.code });
+  if (error instanceof AppError || error instanceof InputError) return res.status(error.status).json({ message: error.message, code: error.code });
   console.error(error.stack);
   res.status(500).json({ message: '本地服务遇到错误，请重试。', code: 'SERVER_ERROR' });
 });

@@ -1,11 +1,21 @@
+import type { PageRect } from '../shared/contracts.ts';
+
 export type PdfPiece = { str: string; x: number; y: number; width: number; height: number };
-type Line = { text: string; x: number; right: number; y: number; height: number };
+type Column = 'main' | 'side' | 'left' | 'right' | 'wide';
+type Line = { text: string; x: number; right: number; y: number; height: number; column?: Column; breakBefore?: boolean };
 type Band = Line[];
 export type PageLayout = { bands: Band[]; width: number; height: number; placementUncertain: boolean };
-export type PageDraft = { text: string; note: string; flag: 'review' | 'scan' | 'ok' };
+export type TextBlock = { text: string; rect: PageRect; column: Column; height: number };
+export type PageDraft = {
+  text: string; note: string; flag: 'review' | 'scan' | 'ok';
+  blocks: TextBlock[]; gutter?: number; uncertain?: boolean;
+};
+type Reflow = { text: string; ambiguousHyphen: boolean };
+
+export const captionLead = /^(?:(?:fig(?:ure)?\.?|plate|table)\s+(?:\d+[a-z]?|[ivx]+)\b|(?:photo(?:graph)?|image|illustration|caption)\s*:)/i;
 
 const normalize = (text: string) => text.replace(/[\uFB00-\uFB06]/g, (char) => char.normalize('NFKC'))
-  .replace(/\u00ad/g, '').replace(/\s+/g, ' ').trim();
+  .replace(/\s+/g, ' ').trim();
 
 function joinPieces(pieces: PdfPiece[]) {
   let value = '';
@@ -95,8 +105,10 @@ function orderLines(bands: Band[], width: number) {
   const lines = bands.flat();
   const sidebar = separateSidebar(lines, width);
   if (sidebar) {
-    const text = [paragraphsFrom(sidebar.main), paragraphsFrom(sidebar.notes)].filter(Boolean).join('\n\n');
-    return { lines: [], uncertain: true, text };
+    return { lines: [], sections: [
+      sidebar.main.map((line) => ({ ...line, column: 'main' as const })),
+      sidebar.notes.map((line) => ({ ...line, column: 'side' as const })),
+    ], uncertain: true };
   }
   const minimum = Math.max(3, Math.ceil(bands.length * 0.12));
   const candidates = [0.5, 0.48, 0.52, 0.46, 0.54, 0.44, 0.56, 0.42, 0.58];
@@ -117,8 +129,8 @@ function orderLines(bands: Band[], width: number) {
   let left: Line[] = [];
   let right: Line[] = [];
   function flush() {
-    for (const column of [left, right]) {
-      if (column.length) ordered.push(...column.map((line, i) => i === 0 ? { ...line, y: -line.y - 1 } : line));
+    for (const [column, items] of [['left', left], ['right', right]] as const) {
+      ordered.push(...items.map((line, index) => ({ ...line, column, breakBefore: index === 0 })));
     }
     left = [];
     right = [];
@@ -126,7 +138,7 @@ function orderLines(bands: Band[], width: number) {
   for (const band of bands) {
     if (band.some((line) => line.x < best.center - 4 && line.right > best.center + 4)) {
       flush();
-      ordered.push({ ...mergeBand(band), y: -band[0].y - 1 });
+      ordered.push({ ...mergeBand(band), column: 'wide', breakBefore: true });
     } else {
       const columns = [band.filter((line) => line.x < best.center - 2), band.filter((line) => line.x >= best.center - 2)];
       if (columns[0].length) left.push(mergeBand(columns[0]));
@@ -134,67 +146,109 @@ function orderLines(bands: Band[], width: number) {
     }
   }
   flush();
-  return { lines: ordered, uncertain: best.crossing > 3 || bands.some((band) => band.length > 2) };
+  return { lines: ordered, gutter: best.center / width, uncertain: best.crossing > 3 || bands.some((band) => band.length > 2) };
 }
 
-function appendLine(previous: string, text: string) {
-  if (/[A-Za-z]-$/.test(previous) && /^[a-z]/.test(text)) return previous.slice(0, -1) + text;
-  return previous ? previous + ' ' + text : text;
+function joinParagraph(lines: string[]): Reflow {
+  let text = '';
+  let ambiguousHyphen = false;
+  for (const line of lines) {
+    const continuesWord = /^[a-z]/.test(line);
+    if (continuesWord && /[a-z]\u00ad$/i.test(text)) {
+      text = text.slice(0, -1) + line;
+    } else if (continuesWord && /[a-z][-‐‑]$/i.test(text)) {
+      text += line;
+      ambiguousHyphen = true;
+    } else {
+      text += text ? ' ' + line : line;
+    }
+  }
+  return { text: text.replaceAll('\u00ad', ''), ambiguousHyphen };
 }
 
-function paragraphsFrom(lines: Line[]) {
+function combineParagraphs(paragraphs: Reflow[]): Reflow {
+  return {
+    text: paragraphs.map(({ text }) => text).filter(Boolean).join('\n\n'),
+    ambiguousHyphen: paragraphs.some(({ ambiguousHyphen }) => ambiguousHyphen),
+  };
+}
+
+function paragraphsFrom(lines: Line[], layout: PageLayout, hasPhotos: boolean) {
   const gaps = lines.slice(1).flatMap((line, i) => {
-    const gap = Math.abs(line.y) - Math.abs(lines[i].y);
-    return line.y >= 0 && gap > 2 && gap < 50 ? [gap] : [];
+    const gap = line.y - lines[i].y;
+    return !line.breakBefore && gap > 2 && gap < 50 ? [gap] : [];
   }).sort((a, b) => a - b);
   const spacing = gaps[Math.floor(gaps.length / 2)] ?? 13;
-  const paragraphs: string[] = [];
-  let current = '';
+  const paragraphs: Reflow[] = [];
+  const blocks: TextBlock[] = [];
+  let current: Line[] = [];
   let previous: Line | undefined;
+  const clamp = (edge: number) => Math.max(0, Math.min(1, edge));
+  function flush() {
+    if (!current.length) return;
+    const paragraph = joinParagraph(current.map(({ text }) => text));
+    if (paragraph.text) {
+      const rect = { left: 1, top: 1, right: 0, bottom: 0 };
+      for (const { x, y, right, height } of current) {
+        rect.left = Math.min(rect.left, clamp(x / layout.width));
+        rect.top = Math.min(rect.top, clamp((y - height) / layout.height));
+        rect.right = Math.max(rect.right, clamp(right / layout.width));
+        rect.bottom = Math.max(rect.bottom, clamp(y / layout.height));
+      }
+      blocks.push({ text: paragraph.text, rect, column: current[0].column ?? 'main',
+        height: current[0].height / layout.height });
+      paragraphs.push(paragraph);
+    }
+    current = [];
+  }
   for (const line of lines) {
-    const newParagraph = previous && (line.y < 0 ||
-      Math.abs(line.y) - Math.abs(previous.y) > spacing * 1.55 ||
+    const newParagraph = previous && (line.breakBefore || line.y - previous.y > spacing * 1.55 ||
+      (hasPhotos && (captionLead.test(line.text) ||
+        (captionLead.test(current[0]?.text ?? '') && line.height > previous.height * 1.12))) ||
       (/[.!?]["”’)]?$/.test(previous.text) && line.x - previous.x >= line.height * 0.9) ||
       (previous.text.length < 100 && previous.height > line.height * 1.25));
-    if (newParagraph && current) {
-      paragraphs.push(current);
-      current = '';
-    }
-    current = appendLine(current, line.text);
+    if (newParagraph) flush();
+    current.push(line);
     previous = line;
   }
-  if (current) paragraphs.push(current);
-  return paragraphs.join('\n\n');
+  flush();
+  return { ...combineParagraphs(paragraphs), blocks };
 }
 
-export function reflowPages(layouts: (PageLayout | null)[]): PageDraft[] {
+export function reflowPages(layouts: (PageLayout | null)[], withPhotos: boolean[] = []): PageDraft[] {
   const counts = new Map<string, number>();
   for (const layout of layouts) {
     if (!layout) continue;
     const keys = new Set(layout.bands.flat().map((line) => edgeKey(line, layout)).filter(Boolean));
     for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  return layouts.map((layout) => {
-    if (!layout) return { text: '', flag: 'review', note: '文本提取失败，可手动校对或运行 OCR。' };
+  return layouts.map((layout, index) => {
+    if (!layout) return { text: '', blocks: [], uncertain: true, flag: 'review', note: '文本提取失败，可手动校对或运行 OCR。' };
     const bands = layout.bands.map((band) => band.filter((line) => {
       const key = edgeKey(line, layout);
       const pageNumber = /^\d{1,3}$/.test(line.text) && line.y > layout.height * 0.95;
       return !pageNumber && (!key || (counts.get(key) ?? 0) < 2);
     })).filter((band) => band.length);
     const ordered = orderLines(bands, layout.width);
-    const text = ordered.text ?? paragraphsFrom(ordered.lines);
+    const sections = (ordered.sections ?? [ordered.lines]).map((lines) => paragraphsFrom(lines, layout, withPhotos[index]));
+    const { text, ambiguousHyphen } = combineParagraphs(sections);
+    const blocks = sections.flatMap((section) => section.blocks);
+    const uncertain = ordered.uncertain || layout.placementUncertain;
+    const draft = { text, blocks, gutter: ordered.gutter, uncertain };
     const words = text.match(/[a-z]{2,}/gi)?.length ?? 0;
-    if (words < 12) return { text, flag: 'scan', note: '文字层缺失或很少，可运行英文 OCR。' };
+    if (words < 12) return { ...draft, flag: 'scan', note: '文字层缺失或很少，可运行英文 OCR。' };
     const garbled = (text.match(/[\uFFFD\u0000-\u0008\uE000-\uF8FF]/g)?.length ?? 0) / text.length > 0.008;
-    if (garbled || ordered.uncertain || layout.placementUncertain) {
-      return { text, flag: 'review', note: '有异常字形、混排或栏序不明确，请对照原页校对。' };
+    const notes = [];
+    if (garbled || uncertain) notes.push('有异常字形、混排或栏序不明确');
+    if (ambiguousHyphen) notes.push('已保留行尾连字符');
+    if (notes.length) {
+      return { ...draft, flag: 'review', note: notes.join('；') + '，请对照原页校对。' };
     }
-    return { text, flag: 'ok', note: '已提取，请对照原页校对。' };
+    return { ...draft, flag: 'ok', note: '已提取，请对照原页校对。' };
   });
 }
 
 export function reflowOcr(text: string) {
-  return text.trim().split(/\n\s*\n/).map((paragraph) =>
-    paragraph.split('\n').map(normalize).filter(Boolean).reduce(appendLine, ''),
-  ).filter(Boolean).join('\n\n');
+  return combineParagraphs(text.trim().split(/\n\s*\n/).map((paragraph) =>
+    joinParagraph(paragraph.split('\n').map(normalize).filter(Boolean))));
 }

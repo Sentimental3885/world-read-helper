@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { api, articleUrl, masteryLevels, message, type CalendarRecord, type Mastery, type Summary, type Word } from './api';
-import { DifficultyBadge } from './Reader';
+import { api, articleApi, articleUrl, masteryLevels, message, type CalendarRecord, type Mastery, type Summary, type Word } from './api';
+import { DifficultyBadge } from './DifficultyBadge';
 
-function useData<T>(path: string, initial: T) {
+function useData<T>(path: string, initial: T, load?: (signal: AbortSignal) => Promise<T>) {
   const [data, setData] = useState(initial);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -11,7 +11,8 @@ function useData<T>(path: string, initial: T) {
     const controller = new AbortController();
     setLoading(true);
     setError('');
-    void api<T>(path, { signal: controller.signal }).then((result) => {
+    const request = load ? load(controller.signal) : api<T>(path, { signal: controller.signal });
+    void request.then((result) => {
       if (!controller.signal.aborted) setData(result);
     }).catch((error) => {
       if (!controller.signal.aborted) setError(message(error));
@@ -19,7 +20,7 @@ function useData<T>(path: string, initial: T) {
       if (!controller.signal.aborted) setLoading(false);
     });
     return () => controller.abort();
-  }, [path, attempt]);
+  }, [path, load, attempt]);
   return { data, setData, error, loading, retry: () => setAttempt((count) => count + 1) };
 }
 
@@ -29,7 +30,7 @@ function LoadStatus({ error, loading, retry }: { error: string; loading: boolean
 }
 
 export function Shelf({ notify, onRemoved }: { notify: (text: string) => void; onRemoved: (id: string) => void }) {
-  const result = useData<Summary[]>('/articles', []);
+  const result = useData<Summary[]>('/articles', [], articleApi.list);
   const [pending, setPending] = useState('');
   const count = result.data.filter((item) => item.kind !== 'guide').length;
   async function remove(item: Summary) {

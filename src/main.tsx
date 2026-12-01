@@ -6,7 +6,7 @@ import '@fontsource/spectral/latin-400.css';
 import '@fontsource/spectral/latin-600.css';
 import '@fontsource/spectral/latin-600-italic.css';
 import './style.css';
-import { api, message, type Article, type Preferences } from './api';
+import { api, articleApi, message, type Article, type Preferences } from './api';
 import { ImportPage } from './ImportPage';
 import { Reader } from './Reader';
 import { CalendarPage, Shelf, WordsPage } from './LearningPages';
@@ -39,7 +39,7 @@ function ReaderRoute({ id, ...props }: ReaderProps) {
   useEffect(() => {
     const controller = new AbortController();
     setFailure('');
-    void api<Article>('/articles/' + id, { signal: controller.signal }).then((article) => {
+    void articleApi.get(id, controller.signal).then((article) => {
       if (!controller.signal.aborted) setArticle(article);
     }).catch((error) => { if (!controller.signal.aborted) setFailure(message(error)); });
     return () => controller.abort();

@@ -5,9 +5,11 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
+import { aiConsentVersion } from '../shared/contracts.ts';
 import { createAi } from '../server/ai.mjs';
-import { createStore, estimateDifficulty } from '../server/store.mjs';
-import { groupLines, reflowPages } from '../src/pdf-layout.ts';
+import { estimateDifficulty } from '../server/difficulty.mjs';
+import { createStore } from '../server/store.mjs';
+import { groupLines, reflowOcr, reflowPages } from '../src/pdf-layout.ts';
 
 const dictionaryPath = resolve('assets/dictionary.sqlite');
 const text = [
@@ -52,9 +54,12 @@ test('重启恢复最近段落、最远位置、排版和原文件，打卡幂�
     paragraphs: draft.paragraphs.map((item, index) => ({ ...item, firstPage: index + 1, lastPage: index + 1 })) };
   const { id } = store.saveArticle(draftPdf);
   assert.equal(store.saveArticle({ ...draftPdf, title: 'Duplicate' }).id, id);
-  store.savePosition(id, 2);
-  store.savePosition(id, 1);
+  assert.throws(() => store.savePosition(id, 1, 3), { code: 'INVALID_INPUT' });
+  assert.throws(() => store.savePosition(id, 1, 0), { code: 'INVALID_INPUT' });
+  store.savePosition(id, 1, 2);
+  store.savePosition(id, 1); // An older client sends only the recent position.
   store.savePrefs({ size: 25, leading: 1.95, theme: 'dark' });
+  store.saveAiConsent({ version: aiConsentVersion, granted: true });
   store.close();
   store = createStore(options);
   try {
@@ -64,6 +69,7 @@ test('重启恢复最近段落、最远位置、排版和原文件，打卡幂�
     assert.equal(store.article(id).paragraphs[2].firstPage, 3);
     assert.deepEqual(store.pdf(id), bytes);
     assert.deepEqual(store.prefs(), { size: 25, leading: 1.95, theme: 'dark' });
+    assert.deepEqual(store.aiConsent(), { version: aiConsentVersion, granted: true });
     const record = store.complete(id);
     assert.deepEqual(store.complete(id), record);
     assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(record.completedOn));
@@ -80,14 +86,29 @@ test('从旧版学习库迁移，跨页段落和选区保留准确原页', (t) =
   let store = createStore(options);
   const { id: oldId } = store.saveArticle(draft);
   store.savePosition(oldId, 1);
+  store.addWord({ articleId: oldId, position: 0, start: 4, end: 10 });
   store.close();
   const old = new DatabaseSync(options.path);
-  old.exec('ALTER TABLE paragraphs DROP COLUMN page_starts; PRAGMA user_version = 1;');
+  old.exec(`
+    DROP TABLE article_figures;
+    DROP INDEX occurrences_by_selection;
+    DROP INDEX occurrences_by_term;
+    ALTER TABLE occurrences DROP COLUMN selection_start;
+    ALTER TABLE occurrences DROP COLUMN selection_end;
+    CREATE UNIQUE INDEX old_occurrences ON occurrences(term, article_id, position, sentence_offset);
+    ALTER TABLE paragraphs DROP COLUMN page_starts;
+    PRAGMA user_version = 1;
+  `);
   old.close();
   store = createStore(options);
   try {
     assert.equal(store.article(oldId).lastPosition, 1);
     assert.deepEqual(store.article(oldId).paragraphs[0].pageStarts, []);
+    const [legacy] = store.listWords()[0].occurrences;
+    assert.equal(legacy.articleId, oldId);
+    assert.equal(legacy.selectionStart, null);
+    assert.equal(legacy.selectionEnd, null);
+    assert.match(legacy.sentence, /cities planted trees/);
     const opening = 'They walked';
     const sentence = opening + ' toward the library after class.';
     const pdf = { first: 1, last: 2, total: 2, data: Buffer.from('%PDF-1.4\nfixture').toString('base64') };
@@ -103,11 +124,27 @@ test('从旧版学习库迁移，跨页段落和选区保留准确原页', (t) =
     const original = { articleId: id, position: 0, start, end: start + 'library'.length };
     assert.equal(store.selection(original).firstPage, 2);
     store.addWord(original);
-    const [occurrence] = store.listWords()[0].occurrences;
+    const [occurrence] = store.listWords().find(({ term }) => term === 'library').occurrences;
     assert.equal(occurrence.sentence, sentence);
     assert.equal(occurrence.firstPage, 2);
     assert.equal(occurrence.lastPage, 2);
   } finally { store.close(); }
+});
+
+test('跨页句内重复词分别保存出处，重试同一选区不产生重复记录', (t) => {
+  const store = createStore({ path: ':memory:', dictionaryPath });
+  t.after(() => store.close());
+  const opening = 'They cut costs, then they ';
+  const text = opening + 'cut delivery time.';
+  const pdf = { first: 1, last: 2, total: 2, data: Buffer.from('%PDF-1.4\nfixture').toString('base64') };
+  const { id } = store.saveArticle({ title: 'Two pages', pdf,
+    paragraphs: [{ text, firstPage: 1, lastPage: 2, pageStarts: [opening.length] }] });
+  for (const start of [text.indexOf('cut'), text.lastIndexOf('cut'), text.indexOf('cut')]) {
+    store.addWord({ articleId: id, position: 0, start, end: start + 3 });
+  }
+  const [word] = store.listWords();
+  assert.deepEqual(word.occurrences.map(({ firstPage, lastPage, selectionStart, selectionEnd }) =>
+    [firstPage, lastPage, text.slice(selectionStart, selectionEnd)]), [[2, 2, 'cut'], [1, 1, 'cut']]);
 });
 
 test('难度样本分档，词频不足与短文本有明确依据', () => {
@@ -124,7 +161,7 @@ test('PDF 按列读取，拼回断词并移除重复页眉', () => {
   const line = (str, x, y, width = 225) => ({ str, x, y, width, height: 12 });
   const page = (number) => groupLines([
     line('THE READING JOURNAL', 65, 25), line(String(number), 520, 778, 15),
-    line('The public transpor-', 45, 110), line('The right column starts here.', 318, 110),
+    line('The public transpor\u00ad', 45, 110), line('The right column starts here.', 318, 110),
     line('tation system is changing.', 45, 124), line('Its second line follows.', 318, 124),
     line('Local people were consulted.', 45, 138), line('The closing report is public.', 318, 138),
   ], 600, 800);
@@ -138,6 +175,20 @@ test('PDF 按列读取，拼回断词并移除重复页眉', () => {
   assert.equal(reflowPages([groupLines([], 600, 800)])[0].flag, 'scan');
 });
 
+test('行尾连字符有歧义时保留，有软连字符信号时还原单词', () => {
+  assert.deepEqual(reflowOcr('A well-\nknown fact.\n\nThe transpor\u00ad\ntation system changed.'), {
+    text: 'A well-known fact.\n\nThe transportation system changed.', ambiguousHyphen: true,
+  });
+  const layout = groupLines([
+    { str: 'It was a well-', x: 50, y: 100, width: 80, height: 12 },
+    { str: 'known place, and it was easy to find using an old paper map.', x: 50, y: 114, width: 300, height: 12 },
+  ], 600, 800);
+  const [draft] = reflowPages([layout]);
+  assert.match(draft.text, /well-known/);
+  assert.equal(draft.flag, 'review');
+  assert.match(draft.note, /已保留行尾连字符/);
+});
+
 test('AI 校验引文位置、复用有效缓存，并区分未配置、离线、超时、空响应与结构错误', async (t) => {
   const store = createStore({ path: ':memory:', dictionaryPath });
   t.after(() => store.close());
@@ -146,6 +197,7 @@ test('AI 校验引文位置、复用有效缓存，并区分未配置、离线�
   const input = { articleId: id, position: 0, start: 8, end: 11, mode: 'context' };
   const fake = (content) => async () => Response.json({ choices: [{ message: { content } }] });
   await assert.rejects(() => createAi({ store })(input), { code: 'AI_UNCONFIGURED' });
+  store.saveAiConsent({ version: aiConsentVersion, granted: true });
   const sources = [
     [async () => { throw new TypeError('offline'); }, 'AI_OFFLINE'],
     [async (_url, { signal }) => delay(2000, null, { signal }), 'AI_TIMEOUT'],
@@ -173,4 +225,31 @@ test('AI 校验引文位置、复用有效缓存，并区分未配置、离线�
   assert.equal(result.cached, false);
   assert.equal((await explain(input)).cached, true);
   assert.equal((await createAi({ store })(input)).cached, true);
+});
+
+test('服务端强制校验外发同意和版本，撤回后保留本机缓存', async (t) => {
+  const store = createStore({ path: ':memory:', dictionaryPath });
+  t.after(() => store.close());
+  const sentence = 'They cut costs.';
+  const { id } = store.saveArticle({ title: 'Consent', paragraphs: [{ text: sentence }] });
+  const input = { articleId: id, position: 0, start: 5, end: 8, mode: 'context' };
+  let requests = 0;
+  const explain = createAi({ store, apiKey: 'mock', fetcher: async () => {
+    requests++;
+    return Response.json({
+      choices: [{ message: { content: JSON.stringify({
+        meaning: '削减', usage: '动词', parts: [{ quote: 'cut', occurrence: 1, label: '动词', explanation: '削减成本' }],
+      }) } }],
+    });
+  } });
+  assert.deepEqual(store.aiConsent(), { version: aiConsentVersion, granted: false });
+  assert.throws(() => store.saveAiConsent({ version: aiConsentVersion - 1, granted: true }), { code: 'INVALID_INPUT' });
+  await assert.rejects(() => explain(input), { code: 'AI_CONSENT_REQUIRED' });
+  assert.equal(requests, 0);
+  store.saveAiConsent({ version: aiConsentVersion, granted: true });
+  assert.equal((await explain(input)).cached, false);
+  store.saveAiConsent({ version: aiConsentVersion, granted: false });
+  await assert.rejects(() => explain({ ...input, mode: 'syntax' }), { code: 'AI_CONSENT_REQUIRED' });
+  assert.equal((await explain(input)).cached, true);
+  assert.equal(requests, 1);
 });

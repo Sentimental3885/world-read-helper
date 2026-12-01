@@ -1,44 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist';
-import { api, articleUrl, message, type Paragraph } from './api';
+import { figureLimit, pdfLimit, pdfPageLimit, type PageRect } from '../shared/contracts';
+import { articleApi, articleUrl, message } from './api';
+import { FigureOverlay, ImportFigures } from './ImportFigures';
+import { assemblePdf, editDraftText, joinsPrevious, makeDraft, manualFigure, pastedParagraphs, type DraftPage } from './import-draft';
 import { PdfView } from './PdfView';
-import type { PageDraft } from './pdf-layout';
+import type { OcrResult } from './pdf';
 
-const maxBytes = 25 * 1024 * 1024;
-const maxPages = 50;
 const maxOcrPages = 10;
-type OpenPdf = { document: PDFDocumentProxy; file: File; fileName: string };
-type DraftPage = PageDraft & { checked: boolean; joinPrevious?: boolean };
-
-function paragraphsFrom(text: string, page: number | null): Paragraph[] {
-  return text.trim().split(/\n\s*\n/).map((part) => part.trim()).filter(Boolean)
-    .map((part) => ({ text: part, firstPage: page, lastPage: page, pageStarts: [] }));
-}
-
-function joinsPrevious(draft: DraftPage, previous?: DraftPage) {
-  if (!previous?.text.trim() || !draft.text.trim()) return false;
-  if (draft.joinPrevious !== undefined) return draft.joinPrevious;
-  return previous.flag === 'ok' && draft.flag === 'ok' &&
-    /[a-zA-Z,)—]$/.test(previous.text.trimEnd()) && /^[a-z]/.test(draft.text.trimStart());
-}
-
-function pdfParagraphs(drafts: Record<number, DraftPage>, first: number, last: number) {
-  const paragraphs: Paragraph[] = [];
-  for (let page = first; page <= last; page++) {
-    const draft = drafts[page];
-    if (!draft) continue;
-    const parts = paragraphsFrom(draft.text, page);
-    const previous = paragraphs.at(-1);
-    if (previous && parts.length && previous.lastPage === page - 1 && joinsPrevious(draft, drafts[page - 1])) {
-      const continuation = parts.shift()!;
-      previous.pageStarts.push(previous.text.length + 1);
-      previous.text += ' ' + continuation.text;
-      previous.lastPage = page;
-    }
-    paragraphs.push(...parts);
-  }
-  return paragraphs;
-}
+type OpenPdf = { document: PDFDocumentProxy; file: File };
+type LoadedPdf = { task: PDFDocumentLoadingTask; release: () => void };
 
 function fileData(file: File) {
   return new Promise<string>((resolve, reject) => {
@@ -47,6 +18,11 @@ function fileData(file: File) {
     reader.onload = () => resolve(String(reader.result).split(',')[1]);
     reader.readAsDataURL(file);
   });
+}
+
+function ocrNote(result: OcrResult) {
+  return 'OCR 识别完成，置信度 ' + Math.round(result.confidence) + '%，' +
+    (result.ambiguousHyphen ? '已保留行尾连字符，请校对。' : '请校对。');
 }
 
 export function ImportPage({ notify, initialMode }: { notify: (text: string) => void; initialMode: 'pdf' | 'text' }) {
@@ -63,31 +39,34 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
   const [pastedSource, setPastedSource] = useState('');
   const [pastedText, setPastedText] = useState('');
   const [tab, setTab] = useState<'original' | 'text'>('original');
+  const [drawing, setDrawing] = useState<string>();
   const [busy, setBusy] = useState('');
   const [activity, setActivity] = useState('');
   const [feedback, setFeedback] = useState('');
   const [dragging, setDragging] = useState(false);
-  const loadingTask = useRef<PDFDocumentLoadingTask | undefined>(undefined);
+  const loadedPdf = useRef<LoadedPdf | undefined>(undefined);
   const operation = useRef<AbortController | undefined>(undefined);
   const fileInput = useRef<HTMLInputElement>(null);
   const requestId = useRef(crypto.randomUUID());
   const mounted = useRef(true);
   const current = drafts[page];
-  const selectedOcrPages = Object.keys(drafts).map(Number).filter((number) => drafts[number].checked);
+  const activePages = Object.keys(drafts).map(Number).filter((number) => number >= range.first && number <= range.last);
+  const selectedOcrPages = activePages.filter((number) => drafts[number].checked);
 
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
       operation.current?.abort();
-      void loadingTask.current?.destroy().catch(() => {});
+      loadedPdf.current?.release();
+      void loadedPdf.current?.task.destroy().catch(() => {});
     };
   }, []);
 
   async function open(file: File) {
     if (busy) return;
     setFeedback('');
-    if (file.size > maxBytes) {
+    if (file.size > pdfLimit) {
       setFeedback('文件超过 25 MiB，请压缩 PDF、分割文件或粘贴正文。');
       return;
     }
@@ -102,25 +81,27 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
       task = library.loadPdf(data);
       const document = await task.promise;
       if (!mounted.current) { await task.destroy(); return; }
-      if (document.numPages > maxPages) throw new Error('这个 PDF 超过 50 页，请先分割文件或粘贴正文。');
+      if (document.numPages > pdfPageLimit) throw new Error('这个 PDF 超过 50 页，请先分割文件或粘贴正文。');
       const metadata = await document.getMetadata().catch(() => null);
       if (!mounted.current) { await task.destroy(); return; }
       const fileName = file.name.replace(/\.pdf$/i, '');
       const info = metadata?.info as { Title?: unknown; Author?: unknown } | undefined;
       const metadataTitle = typeof info?.Title === 'string' ? info.Title.trim() : '';
       const author = typeof info?.Author === 'string' ? info.Author.trim() : '';
-      const old = loadingTask.current;
-      loadingTask.current = task;
-      setPdf({ document, file, fileName });
+      const old = loadedPdf.current;
+      loadedPdf.current = { task, release: () => library.releaseCropPages(document) };
+      setPdf({ document, file });
       setTitle((metadataTitle || fileName).slice(0, 120));
       setSource(author.slice(0, 120));
       setFirst(1);
       setLast(document.numPages);
       setPage(1);
       setDrafts({});
+      setDrawing(undefined);
       setRange({ first: 0, last: 0 });
       setTab('original');
-      void old?.destroy().catch(() => {});
+      old?.release();
+      void old?.task.destroy().catch(() => {});
     } catch (error) {
       void task?.destroy().catch(() => {});
       if (mounted.current) {
@@ -142,15 +123,16 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
     const controller = new AbortController();
     operation.current = controller;
     setBusy('extract');
+    setDrawing(undefined);
     setFeedback('');
     try {
       const { extractPages } = await import('./pdf');
       const results = await extractPages(pdf.document, first, last, (number) =>
         setActivity('正在提取第 ' + number + ' 页，共 ' + (last - first + 1) + ' 页。'), controller.signal);
-      setDrafts(Object.fromEntries(results.map((result, index) => {
-        const number = first + index;
-        return [number, drafts[number] ?? { ...result, checked: result.flag === 'scan' }];
-      })));
+      setDrafts((previous) => ({
+        ...previous,
+        ...Object.fromEntries(results.map((result, index) => [first + index, makeDraft(result, previous[first + index])])),
+      }));
       setRange({ first, last });
       setPage(first);
       setTab('text');
@@ -167,6 +149,26 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
     setDrafts((previous) => ({ ...previous, [number]: { ...previous[number], ...values } }));
   }
 
+  function goToPage(number: number) {
+    setDrawing(undefined);
+    setPage(number);
+  }
+
+  function startDrawing(target: string) {
+    setDrawing(target);
+    setTab('original');
+    requestAnimationFrame(() => window.document.querySelector('.original-preview')?.scrollIntoView({ block: 'nearest' }));
+  }
+
+  function saveBox(rect: PageRect) {
+    if (!current || !drawing || busy) return;
+    const figures = drawing === 'new' ? [...current.figures, manualFigure(rect, current.paragraphs)] :
+      current.figures.map((figure) => figure.id === drawing ? { ...figure, rect } : figure);
+    update(page, { figures, figuresEdited: true });
+    setDrawing(undefined);
+    setTab('text');
+  }
+
   async function ocr() {
     if (!pdf || busy) return;
     if (!selectedOcrPages.length || selectedOcrPages.length > maxOcrPages) {
@@ -176,6 +178,7 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
     const controller = new AbortController();
     operation.current = controller;
     setBusy('ocr');
+    setDrawing(undefined);
     setFeedback('');
     setActivity('正在启动本地英文识别引擎…');
     let failures = 0;
@@ -187,10 +190,15 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
       }, (number, result) => {
         if (!result?.text) {
           failures++;
-          update(number, { flag: 'review', note: '此页 OCR 未识别出文字，可重试或手动补录。' });
+          update(number, { ocrFailed: true });
         } else {
-          update(number, { text: result.text, checked: false, flag: 'review',
-            note: 'OCR 识别完成，置信度 ' + Math.round(result.confidence) + '%，请校对。' });
+          const draft = drafts[number];
+          update(number, {
+            checked: false, ocrFailed: false,
+            ...(draft.edited
+              ? { ocrCandidate: result }
+              : { ...editDraftText(draft, result.text), flag: 'review', note: ocrNote(result) }),
+          });
         }
       });
       setFeedback(failures ? failures + ' 页识别失败，可重试或编辑正文。' : 'OCR 已完成，请校对识别结果。');
@@ -211,24 +219,35 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
       setFeedback('请先提取当前页范围并校对。');
       return;
     }
-    const paragraphs = fromPdf ? pdfParagraphs(drafts, first, last) : paragraphsFrom(pastedText, null);
+    const assembled = fromPdf ? assemblePdf(drafts, first, last) : undefined;
+    const paragraphs = assembled?.paragraphs ?? pastedParagraphs(pastedText);
     if (!paragraphs.length) { setFeedback('正文为空，请校对、运行 OCR 或粘贴英文。'); return; }
-    if (fromPdf) {
-      const blanks = Object.values(drafts).filter((draft) => !draft.text.trim()).length;
-      if (blanks && !window.confirm('有 ' + blanks + ' 页没有正文，保存时会跳过其重排内容。继续保存？')) return;
+    if (assembled) {
+      if (assembled.missingAnchorPage !== undefined) {
+        goToPage(assembled.missingAnchorPage);
+        setTab('text');
+        setFeedback('第 ' + assembled.missingAnchorPage + ' 页有插图的正文锚点已改变，请重新选择插入位置。');
+        return;
+      }
+      if (assembled.figures.length > figureLimit) {
+        setFeedback('每篇文章最多保存 ' + figureLimit + ' 张插图，请取消部分候选。');
+        return;
+      }
+      const confirmations = [];
+      if (assembled.emptyPages) confirmations.push('有 ' + assembled.emptyPages + ' 页没有重排正文，已选插图仍会保留。');
+      if (assembled.movedCaptions) confirmations.push('将已勾选的图注移到图下，移出正文的图注或图号共 ' + assembled.movedCaptions + ' 段。');
+      if (confirmations.length && !window.confirm(confirmations.join('\n') + '\n继续保存？')) return;
     }
     setBusy('save');
     setFeedback('');
     setActivity('正在保存文章和原 PDF…');
     try {
-      const result = await api<{ id: string; reused: boolean }>('/articles', {
-        method: 'POST',
-        body: {
-          title: fromPdf ? title : pastedTitle,
-          source: fromPdf ? source : pastedSource,
-          paragraphs, requestId: requestId.current,
-          pdf: fromPdf ? { first, last, total: fromPdf.document.numPages, data: await fileData(fromPdf.file) } : undefined,
-        },
+      const result = await articleApi.save({
+        title: fromPdf ? title : pastedTitle,
+        source: fromPdf ? source : pastedSource,
+        paragraphs, requestId: requestId.current,
+        figures: assembled?.figures,
+        pdf: fromPdf ? { first, last, total: fromPdf.document.numPages, data: await fileData(fromPdf.file) } : undefined,
       });
       if (!mounted.current) return;
       notify(result.reused ? '这篇文章已在书架，已打开原记录。' : '文章已保存。');
@@ -246,7 +265,7 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
     <div className="row"><h1>导入文章</h1><a href="#shelf">返回书架</a></div>
     <div className="segmented" aria-label="导入方式">
       <button type="button" disabled={Boolean(busy)} aria-pressed={mode === 'pdf'} onClick={() => { setMode('pdf'); setFeedback(''); }}>导入 PDF</button>
-      <button type="button" disabled={Boolean(busy)} aria-pressed={mode === 'text'} onClick={() => { setMode('text'); setFeedback(''); }}>粘贴正文</button>
+      <button type="button" disabled={Boolean(busy)} aria-pressed={mode === 'text'} onClick={() => { setMode('text'); setDrawing(undefined); setFeedback(''); }}>粘贴正文</button>
     </div>
     {mode === 'pdf' ? <>
       <div className={'drop-zone' + (dragging ? ' dragging' : '')}
@@ -280,26 +299,49 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
         </div>
         <div className="preview-toolbar row">
           <div className="row page-control">
-            <button type="button" aria-label="上一页" disabled={page <= previewFirst} onClick={() => setPage(page - 1)}>‹</button>
-            <label>原件第 <select value={page} onChange={(event) => setPage(Number(event.target.value))}>
+            <button type="button" aria-label="上一页" disabled={page <= previewFirst} onClick={() => goToPage(page - 1)}>‹</button>
+            <label>原件第 <select value={page} onChange={(event) => goToPage(Number(event.target.value))}>
               {Array.from({ length: previewLast - previewFirst + 1 }, (_, index) => index + previewFirst)
                 .map((number) => <option key={number}>{number}</option>)}
             </select> 页</label>
-            <button type="button" aria-label="下一页" disabled={page >= previewLast} onClick={() => setPage(page + 1)}>›</button>
+            <button type="button" aria-label="下一页" disabled={page >= previewLast} onClick={() => goToPage(page + 1)}>›</button>
           </div>
           {range.first > 0 && <button type="button" disabled={Boolean(busy)} onClick={() => void ocr()}>识别已勾选页（{selectedOcrPages.length}）</button>}
         </div>
         <div className="segmented mobile-tabs" aria-label="校对视图">
           <button type="button" aria-pressed={tab === 'original'} onClick={() => setTab('original')}>原页</button>
-          <button type="button" aria-pressed={tab === 'text'} onClick={() => setTab('text')}>正文</button>
+          <button type="button" aria-pressed={tab === 'text'} onClick={() => { setDrawing(undefined); setTab('text'); }}>正文</button>
         </div>
         <div className={'preview-grid show-' + tab}>
-          <div className="original-preview"><PdfView document={pdf.document} page={page} /></div>
+          <div className="original-preview">
+            {current && <div className="row figure-tools">
+              {drawing ? <><span role="status">在原页拖动画框，圈出要展示的区域。</span>
+                <button type="button" onClick={() => setDrawing(undefined)}>取消框选</button></> :
+                <button type="button" disabled={Boolean(busy)} onClick={() => startDrawing('new')}>框选插图</button>}
+            </div>}
+            <PdfView document={pdf.document} page={page} overlay={current &&
+              <FigureOverlay key={page + ':' + drawing} figures={current.figures} drawing={drawing} onDraw={saveBox} />} />
+          </div>
           <div className="text-preview">
             {current ? <>
               <label>第 {page} 页正文 <textarea lang="en" rows={17} value={current.text} readOnly={Boolean(busy)}
-                onChange={(event) => update(page, { text: event.target.value })} /></label>
+                onChange={(event) => update(page, { ...editDraftText(current, event.target.value), edited: true })} /></label>
               <p className={'muted page-note ' + current.flag}>{current.note}</p>
+              {current.ocrFailed && <p className="muted page-note review">此页 OCR 未识别出文字，可重试或手动补录。</p>}
+              {current.ocrCandidate && <details>
+                <summary>查看 OCR 候选</summary>
+                <label>OCR 候选正文 <textarea lang="en" rows={6} value={current.ocrCandidate.text} readOnly /></label>
+                <p className="muted page-note">{ocrNote(current.ocrCandidate)}</p>
+                <div className="row">
+                  <button type="button" disabled={Boolean(busy)} onClick={() => {
+                    const candidate = current.ocrCandidate;
+                    if (candidate) update(page, { ...editDraftText(current, candidate.text), flag: 'review',
+                      note: ocrNote(candidate), ocrCandidate: undefined });
+                  }}>采用 OCR 候选</button>
+                  <button type="button" disabled={Boolean(busy)} onClick={() =>
+                    update(page, { ocrCandidate: undefined })}>保留校对稿</button>
+                </div>
+              </details>}
               {page > previewFirst && drafts[page - 1]?.text.trim() && current.text.trim() &&
                 <label className="inline-label page-option">
                   <input type="checkbox" checked={joinsPrevious(current, drafts[page - 1])} disabled={Boolean(busy)}
@@ -308,10 +350,12 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
                 </label>}
               <label className="inline-label"><input type="checkbox" checked={current.checked} disabled={Boolean(busy)}
                 onChange={(event) => update(page, { checked: event.target.checked })} /> 对此页运行英文 OCR</label>
+              <ImportFigures draft={current} document={pdf.document} page={page} busy={Boolean(busy)}
+                onCrop={startDrawing} onChange={(figures) => update(page, { figures, figuresEdited: true })} />
             </> : <p className="muted">选择页范围并点击「提取正文」，即可在此校对原文。</p>}
           </div>
         </div>
-        <button className="primary" type="submit" disabled={Boolean(busy) || !current || range.first !== first || range.last !== last}>保存并阅读</button>
+        <button className="primary" type="submit" disabled={Boolean(busy) || Boolean(drawing) || !current || range.first !== first || range.last !== last}>保存并阅读</button>
       </form>}
     </> : <form className="paste-form ruled" onSubmit={save}>
       <label>文章标题<input value={pastedTitle} onChange={(event) => setPastedTitle(event.target.value)} required maxLength={120} /></label>

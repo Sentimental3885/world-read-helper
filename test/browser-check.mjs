@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { scanPdf, textPdf } from './pdf-fixtures.mjs';
+import { photosPdf, scanPdf, textPdf } from './pdf-fixtures.mjs';
 import { waitForLocal } from '../scripts/wait-for-local.mjs';
 
 const [playwrightModule, chrome, realPdf, encryptedPdf] = process.argv.slice(2);
@@ -56,11 +56,15 @@ try {
   page.on('console', (event) => { if (event.type() === 'warning') console.log('Browser:', event.text()); });
   const nav = (name) => page.getByRole('navigation').getByRole('link', { name, exact: true }).click();
   const button = (name) => page.getByRole('button', { name, exact: true });
-  async function select(target, term, action = 'pointerup') {
+  async function select(target, term, action = 'pointerup', occurrence = 1) {
     await target.scrollIntoViewIfNeeded();
-    await target.evaluate((element, { term, action }) => {
+    await target.evaluate((element, { term, action, occurrence }) => {
       const node = element.firstChild;
-      const start = node.textContent.indexOf(term);
+      let start = -1;
+      for (let index = 0; index < occurrence; index++) {
+        start = node.textContent.indexOf(term, start + 1);
+        if (start < 0) break;
+      }
       if (start < 0) throw new Error('缺少所选文字：' + term);
       const range = document.createRange();
       range.setStart(node, start);
@@ -72,7 +76,7 @@ try {
       } else {
         element.closest('#article-body').focus({ preventScroll: true });
       }
-    }, { term, action });
+    }, { term, action, occurrence });
     if (action !== 'pointerup') await page.keyboard.press('Alt+l');
   }
 
@@ -124,14 +128,48 @@ try {
   assert.match(await first.inputValue(), /The final edit/);
   assert.equal((await (await fetch(base + '/api/articles')).json()).length, 1);
   await page.unroute(importEndpoint, failSave);
+  const incompatibleSave = (route) => route.request().method() === 'POST'
+    ? route.fulfill({ status: 200, json: { id: 'missing-reused-field' } }) : route.fallback();
+  await page.route(importEndpoint, incompatibleSave);
+  await button('保存并阅读').click();
+  await page.getByText('本地服务返回了不兼容的数据，请刷新页面后重试。').waitFor();
+  assert.match(await first.inputValue(), /The final edit/);
+  await page.unroute(importEndpoint, incompatibleSave);
   await button('保存并阅读').click();
   await page.getByRole('heading', { name: 'Trees in the City' }).waitFor();
   const id = new URL(page.url()).hash.split('/')[1];
   await page.getByText('The final edit was saved before reading.', { exact: true }).waitFor();
+  const positionEndpoint = '**/api/articles/' + id + '/position';
+  let positionAttempts = 0;
+  const failPosition = (route) => ++positionAttempts === 1
+    ? route.fulfill({ status: 500, json: { message: '位置保存失败' } }) : route.continue();
+  await page.route(positionEndpoint, failPosition);
+  await page.evaluate(() => {
+    const paragraphs = document.querySelectorAll('#article-body p');
+    for (const position of [6, 3]) {
+      window.scrollBy(0, paragraphs[position].getBoundingClientRect().top - 145);
+      window.dispatchEvent(new Event('scroll'));
+    }
+  });
+  await waitForLocal(base + '/api/articles/' + id, ({ lastPosition, farthestPosition }) =>
+    lastPosition === 3 && farthestPosition === 6, '防抖后分别保存最近和最远位置，并在失败后重试');
+  assert.ok(positionAttempts >= 2);
+  await page.unroute(positionEndpoint, failPosition);
+
+  let pdfRequests = 0;
+  const trackPdf = (request) => { if (request.url() === base + '/api/articles/' + id + '/pdf') pdfRequests++; };
+  page.on('request', trackPdf);
   await button('原版第 2 页').click();
   await page.locator('.reader-side canvas').waitFor();
   await page.getByText('原件第 2 页', { exact: true }).waitFor();
+  assert.equal(pdfRequests, 1);
+  await button('上一页').click();
+  await button('下一页').click();
+  await button('上一页').click();
+  await page.locator('.reader-side canvas[aria-label="PDF 原页，第 1 页"]').waitFor();
+  assert.equal(pdfRequests, 1);
   await button('关闭 PDF 原版').click();
+  page.off('request', trackPdf);
   const paragraph = page.locator('#article-body p').filter({ hasText: 'The cities planted trees' });
   await select(paragraph, 'cities');
   await page.locator('.lookup strong').getByText('city', { exact: true }).waitFor();
@@ -141,8 +179,6 @@ try {
   await select(paragraph, 'cut', 'keyboard');
   await page.locator('.lookup').getByText(/减少/).first().waitFor();
   await button('解释这句里的意思').click();
-  await page.getByRole('dialog').getByText(/会发送所选词/).waitFor();
-  await button('同意并生成').click();
   await page.getByText('尚未配置 DeepSeek 密钥', { exact: false }).waitFor();
   await button('重试').click();
   await page.getByText('尚未配置 DeepSeek 密钥', { exact: false }).waitFor();
@@ -156,6 +192,11 @@ try {
   ];
   const pendingAiFailures = [...aiFailures];
   await page.route(mockAi, async (route) => {
+    const consent = await (await fetch(base + '/api/ai/consent')).json();
+    if (!consent.granted) {
+      await route.fulfill({ status: 403, json: { message: '生成前请确认向 DeepSeek 发送的内容。', code: 'AI_CONSENT_REQUIRED' } });
+      return;
+    }
     const failure = pendingAiFailures.shift();
     if (failure) {
       const [status, message] = failure;
@@ -172,12 +213,14 @@ try {
     const testResult = mode === 'syntax' ? { core: 'Trees 作主语，can cut 作谓语。', translation: '树木也能在炎热的夏日减少能耗。' }
       : { meaning: '减少', usage: '此处指减少能源消耗。' };
     await route.fulfill({ json: {
-      mode, ...testResult, sentence, sentenceOffset: offset, cached: false,
+      mode, ...testResult, sentence, sentenceOffset: offset, cached: mode === 'syntax',
       parts: [{ quote, label: '可定位的解释', explanation: '点击后应高亮对应英文。', start, end: start + quote.length }],
     } });
   });
   await select(paragraph, 'cut');
   await button('解释这句里的意思').click();
+  await page.getByRole('dialog').getByText(/会发送所选词/).waitFor();
+  await button('同意并生成').click();
   for (const [, message] of aiFailures) {
     await page.getByText(message, { exact: true }).waitFor();
     await button('重试').click();
@@ -189,12 +232,17 @@ try {
   await select(paragraph, 'cut');
   await button('解析这个句子').click();
   await page.getByText('树木也能在炎热的夏日减少能耗。', { exact: false }).waitFor();
+  await page.getByText('来自本机缓存', { exact: true }).waitFor();
   await page.getByRole('button', { name: /可定位的解释/ }).click();
   assert.equal(await page.locator('#article-body mark').innerText(), 'Trees can also cut energy use');
   await page.screenshot({ path: resolve(output, 'desktop-syntax-mock.png') });
   await button('关闭 AI 解释').click();
   await page.unroute(mockAi);
   await button('Aa 排版').click();
+  await button('管理 AI 同意').click();
+  await button('撤回同意').click();
+  await page.getByText('已撤回 AI 外发同意。').waitFor();
+  assert.equal((await (await fetch(base + '/api/ai/consent')).json()).granted, false);
   await page.getByRole('slider', { name: '字号' }).fill('24');
   await page.getByRole('slider', { name: '行距' }).fill('1.95');
   await page.getByLabel('主题').selectOption('dark');
@@ -247,12 +295,25 @@ try {
   await upload('scanned-page.pdf', scanPdf(image));
   await button('提取正文').click();
   await page.getByText('文字层缺失或很少', { exact: false }).waitFor();
+  const scannedDraft = page.getByRole('textbox', { name: '第 1 页正文' });
+  const corrected = 'This is the original manual correction.';
+  await scannedDraft.fill(corrected);
   await button('识别已勾选页（1）').click();
   await button('取消识别').click();
   await page.getByText('OCR 已取消', { exact: false }).waitFor();
+  assert.equal(await scannedDraft.inputValue(), corrected);
   await button('识别已勾选页（1）').click();
   await page.getByText('OCR 已完成，请校对识别结果。').waitFor({ timeout: 45000 });
-  assert.match(await page.getByRole('textbox', { name: '第 1 页正文' }).inputValue(), /Offline reading works for students/i);
+  assert.equal(await scannedDraft.inputValue(), corrected);
+  await page.getByText('查看 OCR 候选', { exact: true }).click();
+  assert.match(await page.getByRole('textbox', { name: 'OCR 候选正文' }).inputValue(), /Offline reading works for students/i);
+  await button('保留校对稿').click();
+  assert.equal(await scannedDraft.inputValue(), corrected);
+  await page.getByLabel('对此页运行英文 OCR').check();
+  await button('识别已勾选页（1）').click();
+  await page.getByText('查看 OCR 候选', { exact: true }).click({ timeout: 45000 });
+  await button('采用 OCR 候选').click();
+  assert.match(await scannedDraft.inputValue(), /Offline reading works for students/i);
   await button('保存并阅读').click();
   await page.getByRole('heading', { name: 'scanned-page' }).waitFor();
   await button('读完并打卡').click();
@@ -402,24 +463,111 @@ try {
   await page.setViewportSize({ width: 1270, height: 850 });
   await nav('导入');
   await upload('continued.pdf', textPdf(3));
-  await page.getByLabel('结束页').fill('2');
   await button('提取正文').click();
-  await page.getByRole('textbox', { name: '第 1 页正文' }).fill('Students opened the book.\n\nThey walked');
+  await page.getByRole('textbox', { name: '第 1 页正文' }).waitFor();
+  const previewPage = page.locator('.page-control select');
+  await previewPage.selectOption('3');
+  await page.getByRole('textbox', { name: '第 3 页正文' }).fill('A correction to keep outside the active range.');
+  await page.getByLabel('对此页运行英文 OCR').check();
+  await page.getByLabel('结束页').fill('2');
+  await button('应用页范围').click();
+  await button('识别已勾选页（0）').waitFor();
+  await page.getByLabel('结束页').fill('3');
+  await button('应用页范围').click();
+  await button('识别已勾选页（1）').waitFor();
+  await previewPage.selectOption('3');
+  assert.equal(await page.getByRole('textbox', { name: '第 3 页正文' }).inputValue(), 'A correction to keep outside the active range.');
+  await page.getByLabel('结束页').fill('2');
+  await button('应用页范围').click();
+  await page.getByRole('textbox', { name: '第 1 页正文' }).fill('Students opened the book.\n\nThey cut costs, then they');
   await button('下一页').click();
-  await page.getByRole('textbox', { name: '第 2 页正文' }).fill('toward the library after class.\n\nThe librarian found a place to read.');
+  await page.getByRole('textbox', { name: '第 2 页正文' }).fill('cut delivery time.\n\nThe librarian found a place to read.');
   await page.getByLabel('将本页首段接到上一页末段').check();
   await button('保存并阅读').click();
-  const joined = page.locator('#article-body p').getByText('They walked toward the library after class.', { exact: true });
+  const joined = page.locator('#article-body p').getByText('They cut costs, then they cut delivery time.', { exact: true });
   await joined.waitFor();
-  await select(joined, 'library');
-  await button('收藏到生词本').click();
-  await button('已收藏').waitFor();
+  for (const occurrence of [1, 2]) {
+    await select(joined, 'cut', 'pointerup', occurrence);
+    await button('收藏到生词本').click();
+    await button('已收藏').waitFor();
+    await button('关闭释义').click();
+  }
   await nav('生词本');
-  const library = page.locator('.word-item').filter({ has: page.getByRole('heading', { name: 'library', exact: true }) });
-  await library.getByText('1 处原文').click();
-  await library.getByRole('link', { name: 'PDF 第 2 页' }).click();
+  const cut = page.locator('.word-item').filter({ has: page.getByRole('heading', { name: 'cut', exact: true }) });
+  await cut.getByText('2 处原文').click();
+  await cut.getByRole('link', { name: 'PDF 第 1 页' }).waitFor();
+  await cut.getByRole('link', { name: 'PDF 第 2 页' }).click();
   await page.locator('.reader-side canvas').waitFor();
   await page.getByText('原件第 2 页', { exact: true }).waitFor();
+
+  await nav('导入');
+  await upload('Photo essay.pdf', photosPdf());
+  await button('提取正文').click();
+  const firstPhoto = page.getByRole('group', { name: '插图 1', exact: true });
+  const captionOf = (photo) => photo.getByRole('textbox', { name: '图注', exact: true });
+  await captionOf(firstPhoto).waitFor();
+  assert.equal(await captionOf(firstPhoto).inputValue(), 'Figure 1. The marsh at dawn.');
+  assert.equal(await firstPhoto.getByRole('checkbox', { name: '保留插图 1' }).isChecked(), true);
+  const editor = page.getByRole('textbox', { name: '第 1 页正文' });
+  const originalText = await editor.inputValue();
+  await editor.fill(originalText.replace(/^.+\n\n/, 'An unrelated opening paragraph.\n\n'));
+  await button('保存并阅读').click();
+  await page.getByText(/有插图的正文锚点已改变/).waitFor();
+  await editor.fill(originalText);
+  await firstPhoto.getByRole('combobox', { name: '插入位置' }).selectOption({ label: '本页正文前' });
+
+  await button('框选插图').click();
+  const drawing = page.locator('.figure-overlay.drawing');
+  await drawing.scrollIntoViewIfNeeded();
+  const overlay = await drawing.boundingBox();
+  assert.ok(overlay);
+  await page.mouse.move(overlay.x + overlay.width * 0.52, overlay.y + overlay.height * 0.56);
+  await page.mouse.down();
+  await page.mouse.move(overlay.x + overlay.width * 0.83, overlay.y + overlay.height * 0.69, { steps: 6 });
+  await page.mouse.up();
+  const manual = page.getByRole('group', { name: '插图 2', exact: true });
+  await captionOf(manual).fill('A manually selected graphic.');
+  await captionOf(firstPhoto).fill('Figure 1. A misty marsh at dawn.');
+
+  await page.getByLabel('结束页').fill('1');
+  await button('应用页范围').click();
+  await page.getByText('提取完成，可以逐页校对。').waitFor();
+  await page.getByLabel('结束页').fill('2');
+  await button('应用页范围').click();
+  await button('下一页').click();
+  assert.equal(await captionOf(firstPhoto).inputValue(), 'Figure 2. A stream on the left.');
+  assert.equal(await captionOf(manual).inputValue(), 'Figure 3. The shore on the right.');
+  await button('上一页').click();
+  assert.equal(await captionOf(firstPhoto).inputValue(), 'Figure 1. A misty marsh at dawn.');
+  assert.equal(await captionOf(manual).inputValue(), 'A manually selected graphic.');
+
+  page.once('dialog', (dialog) => dialog.accept());
+  await button('保存并阅读').click();
+  await page.getByRole('heading', { name: 'Photo essay', exact: true }).waitFor();
+  const photoRoute = new URL(page.url()).hash;
+  const photoId = photoRoute.split('/')[1];
+  const article = await (await fetch(base + '/api/articles/' + photoId)).json();
+  assert.equal(article.figures.length, 4);
+  assert.equal(article.figures[0].slot, 0);
+  assert.equal(article.paragraphs.some(({ text }) => text.includes('Figure 1. The marsh at dawn.')), false);
+  await stop();
+  base = await start();
+  let figurePdfRequests = 0;
+  page.on('request', (request) => { if (request.url() === base + '/api/articles/' + photoId + '/pdf') figurePdfRequests++; });
+  await page.goto(base + '/' + photoRoute);
+  const firstCrop = page.getByRole('img', { name: 'Figure 1. A misty marsh at dawn.' });
+  await firstCrop.waitFor();
+  const [dark, light] = await firstCrop.evaluate((canvas) => {
+    const ctx = canvas.getContext('2d');
+    return [0.25, 0.75].map((ratio) => ctx.getImageData(Math.floor(canvas.width * ratio), Math.floor(canvas.height / 2), 1, 1).data[0]);
+  });
+  assert.ok(light > dark + 70, 'the crop shows both halves of the actual source photograph');
+  await button('查看插图原页，第 1 页').first().click();
+  await page.locator('.reader-side canvas').waitFor();
+  assert.equal(figurePdfRequests, 1);
+  await button('关闭 PDF 原版').click();
+  assert.deepEqual(pageErrors, []);
+  assert.deepEqual(external, []);
   console.log('浏览器验收通过。截图与实际 PDF 提取样本保存于 ' + output);
 } finally {
   await browser.close();

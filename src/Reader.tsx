@@ -1,20 +1,17 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
-import { api, message, type Article, type Definition, type Explanation, type Preferences, type ReviewMode, type Selection } from './api';
-import { PdfView } from './PdfView';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import type { ArticleFigure } from '../shared/contracts';
+import { AiConsentDialog } from './AiConsentDialog';
+import { ApiError, aiApi, api, articleApi, message, saveWord, type Article, type Definition, type Explanation,
+  type Preferences, type ReviewMode, type Summary } from './api';
+import { DifficultyBadge } from './DifficultyBadge';
+import { PdfCrop } from './PdfCrop';
+import { PdfView, useRemotePdf } from './PdfView';
+import { isTerm, isWord, readSelection, selectionBody, type Chosen } from './reader-selection';
+import { readingAnchor, useReadingProgress } from './use-reading-progress';
 
-type Chosen = Selection & { text: string; x: number; y: number };
 type Highlight = { position: number; start: number; end: number };
 type LayoutAnchor = { node: HTMLElement; top: number };
-const selectable = /[a-z]/i;
-const englishWords = /[a-z]+(?:['’–-][a-z]+)*/gi;
-const isTerm = (value: string) => {
-  const count = value.match(englishWords)?.length ?? 0;
-  return value.length <= 180 && count > 0 && count <= 12 && (count === 1 || !/[.!?]["”’)]?$/.test(value));
-};
-
-function isWord(value: string) {
-  return /^[^a-z0-9]*[a-z]+(?:['’–-][a-z]+)*[^a-z0-9]*$/i.test(value);
-}
+type ConsentIntent = 'manage' | { mode: ReviewMode; selection: Chosen };
 
 function lookupPosition(selection: Chosen, body: HTMLElement | null) {
   const width = 365;
@@ -33,94 +30,13 @@ function lookupPosition(selection: Chosen, body: HTMLElement | null) {
   return { x: Math.max(margin, Math.min(selection.x, innerWidth - width - margin)), y: clampY(y) };
 }
 
-function readSelection(body: HTMLElement, articleId: string): Chosen | null {
-  const selection = window.getSelection();
-  if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
-  const range = selection.getRangeAt(0);
-  const paragraphAt = (node: Node) =>
-    (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>('[data-position]');
-  const first = paragraphAt(range.startContainer);
-  const last = paragraphAt(range.endContainer);
-  if (!first || first !== last || !body.contains(first)) return null;
-  const prefix = range.cloneRange();
-  prefix.setStart(first, 0);
-  prefix.setEnd(range.startContainer, range.startOffset);
-  const selected = range.toString();
-  const text = selected.trim();
-  if (!selectable.test(text) || text.length > 4000) return null;
-  const start = prefix.toString().length + selected.indexOf(text);
-  const rect = range.getBoundingClientRect();
-  return { articleId, position: Number(first.dataset.position), start, end: start + text.length,
-    text, x: rect.left, y: rect.bottom };
-}
-
-export function DifficultyBadge({ difficulty }: Pick<Article, 'difficulty'>) {
-  return difficulty && <span className="difficulty-group">
-    <span className="level" data-level={difficulty.level}>{difficulty.level}</span>
-    <span className="muted difficulty-reason">{difficulty.reasons.join(' · ')}</span>
-  </span>;
-}
-
-function useProgress(article: Article, bodyRef: RefObject<HTMLDivElement | null>, ready: RefObject<boolean>,
-  onPosition: (article: Article) => void, onError: (text: string) => void) {
-  const latest = useRef({ onPosition, onError });
-  latest.current = { onPosition, onError };
-  useEffect(() => {
-    if (article.kind === 'guide') return;
-    let timer = 0;
-    let queued: number | null = null;
-    let last = article.lastPosition;
-    let sending = Promise.resolve();
-    let showError = true;
-    function send() {
-      if (queued === null || queued === last) return;
-      const position = queued;
-      queued = null;
-      last = position;
-      sending = sending.then(async () => {
-        try {
-          const result = await api<Article>('/articles/' + article.id + '/position', { method: 'PUT', body: { position }, keepalive: true });
-          latest.current.onPosition({ ...article, ...result });
-          showError = true;
-        } catch (error) {
-          if (last === position) last = null;
-          if (showError && document.visibilityState !== 'hidden') {
-            latest.current.onError(message(error));
-            showError = false;
-          }
-        }
-      });
-    }
-    function changed() {
-      if (!ready.current) return;
-      const paragraphs = bodyRef.current?.querySelectorAll<HTMLElement>('[data-position]');
-      if (!paragraphs?.length) return;
-      const anchor = Math.min(180, Math.round(window.innerHeight * 0.3));
-      const visible = [...paragraphs].find((element) => element.getBoundingClientRect().bottom >= anchor);
-      const candidate = visible ?? paragraphs[paragraphs.length - 1];
-      if (candidate.getBoundingClientRect().top >= window.innerHeight) return;
-      queued = Number(candidate.dataset.position);
-      clearTimeout(timer);
-      timer = window.setTimeout(send, 180);
-    }
-    window.addEventListener('scroll', changed, { passive: true });
-    window.addEventListener('pagehide', send);
-    return () => {
-      window.removeEventListener('scroll', changed);
-      window.removeEventListener('pagehide', send);
-      clearTimeout(timer);
-      send();
-    };
-  }, [article, bodyRef, ready]);
-}
-
 type Props = {
   article: Article; initialPosition?: number; initialPage?: number; preferences: Preferences;
   savePreferences: (preferences: Preferences) => void; notify: (text: string) => void;
 };
 
 export function Reader({ article, initialPosition, initialPage, preferences, savePreferences, notify }: Props) {
-  const [current, setCurrent] = useState(article);
+  const [current, setCurrent] = useState<Summary>(article);
   const [settings, setSettings] = useState(false);
   const [chosen, setChosen] = useState<Chosen>();
   const [lookup, setLookup] = useState<Chosen>();
@@ -128,21 +44,33 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
   const [lookupState, setLookupState] = useState('');
   const [lookupFailed, setLookupFailed] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
+  const [savedSelection, setSavedSelection] = useState<Chosen>();
   const [side, setSide] = useState<'ai' | 'original'>();
   const [reviewMode, setReviewMode] = useState<ReviewMode>('syntax');
   const [reviewInput, setReviewInput] = useState<Chosen>();
   const [review, setReview] = useState<Explanation>();
   const [reviewState, setReviewState] = useState('');
   const [reviewBusy, setReviewBusy] = useState(false);
+  const [consentIntent, setConsentIntent] = useState<ConsentIntent>();
   const [highlight, setHighlight] = useState<Highlight>();
   const [page, setPage] = useState(initialPage ?? article.firstPage ?? 1);
   const [finishing, setFinishing] = useState(false);
+  const [needsPdf, setNeedsPdf] = useState(false);
+  const requestPdf = useCallback(() => setNeedsPdf(true), []);
+  const sourcePdf = useRemotePdf(article.kind === 'pdf' && (needsPdf || side === 'original') ?
+    '/api/articles/' + article.id + '/pdf' : undefined);
+  const figuresBySlot = useMemo(() => {
+    const slots = new Map<number, ArticleFigure[]>();
+    for (const figure of article.figures) {
+      const existing = slots.get(figure.slot);
+      if (existing) existing.push(figure);
+      else slots.set(figure.slot, [figure]);
+    }
+    return slots;
+  }, [article.figures]);
   const bodyRef = useRef<HTMLDivElement>(null);
   const sideRef = useRef<HTMLElement>(null);
-  const disclosure = useRef<HTMLDialogElement>(null);
   const openedBy = useRef<HTMLElement | null>(null);
-  const confirmed = useRef(localStorage.getItem('press-reader-ai-consent-v1') === 'yes');
   const ready = useRef(false);
   const anchor = useRef<LayoutAnchor | null>(null);
   const lookupAbort = useRef<AbortController | undefined>(undefined);
@@ -153,7 +81,8 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
   const readerStyle = { '--article-size': preferences.size + 'px', '--article-leading': preferences.leading } as CSSProperties;
   const firstPage = article.firstPage ?? 1;
   const lastPage = article.lastPage ?? 1;
-  useProgress(article, bodyRef, ready, (updated) => setCurrent((previous) => ({
+  const saved = Boolean(lookup && savedSelection === lookup);
+  useReadingProgress(article, bodyRef, ready, (updated) => setCurrent((previous) => ({
     ...updated,
     progress: Math.max(previous.progress, updated.progress),
     completedOn: previous.completedOn ?? updated.completedOn,
@@ -165,7 +94,10 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
     if (initialPage && initialPage >= firstPage && initialPage <= lastPage && article.kind === 'pdf') setSide('original');
     const go = () => {
       if (position === null || (position === 0 && initialPosition === undefined)) window.scrollTo(0, 0);
-      else bodyRef.current?.querySelector('[data-position="' + position + '"]')?.scrollIntoView({ block: 'start' });
+      else {
+        const target = bodyRef.current?.querySelector('[data-position="' + position + '"]');
+        if (target) window.scrollBy(0, target.getBoundingClientRect().top - readingAnchor());
+      }
     };
     go();
     const frame = requestAnimationFrame(() => { ready.current = true; });
@@ -206,7 +138,7 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
     lookupAbort.current?.abort();
     setLookup(selection);
     setDefinition(undefined);
-    setSaved(false);
+    setSavedSelection(undefined);
     setLookupFailed(false);
     if (!isWord(selection.text)) {
       setLookupState(isTerm(selection.text) ? '短语可收藏，也可查看语境释义。' : '可查看整句的结构和参考译文。');
@@ -268,8 +200,8 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
     if (!lookup || saving || saved) return;
     setSaving(true);
     try {
-      const result = await api<{ term: string }>('/words', { method: 'POST', body: lookup });
-      setSaved(true);
+      const result = await saveWord(selectionBody(lookup));
+      setSavedSelection(lookup);
       notify('已收藏 ' + result.term + '。');
     } catch (error) { notify(message(error)); }
     finally { setSaving(false); }
@@ -287,6 +219,24 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
     requestAnimationFrame(() => sideRef.current?.focus({ preventScroll: true }));
   }
 
+  function figuresAt(slot: number) {
+    return figuresBySlot.get(slot)?.map((figure, index) => {
+      const label = '查看插图原页，第 ' + figure.page + ' 页';
+      return <figure className="article-figure" key={index}>
+        <button type="button" aria-label={label} onClick={(event) => {
+          setPage(figure.page);
+          requestPdf();
+          reveal('original', event.currentTarget);
+        }}>
+          <PdfCrop document={sourcePdf?.document} page={figure.page} rect={figure.rect}
+            label={figure.caption || '外刊插图，第 ' + figure.page + ' 页'} error={sourcePdf?.error} onNeeded={requestPdf}
+            aspectRatio={figure.aspectRatio} />
+        </button>
+        {figure.caption && <figcaption>{figure.caption}</figcaption>}
+      </figure>;
+    });
+  }
+
   async function explain(mode: ReviewMode, selection: Chosen) {
     reviewAbort.current?.abort();
     const controller = new AbortController();
@@ -300,29 +250,23 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
     setReviewBusy(true);
     setReviewState('正在生成解释…');
     try {
-      const value = await api<Explanation>('/ai', { method: 'POST', body: { ...selection, mode }, signal: controller.signal });
+      const value = await aiApi.explain({ ...selectionBody(selection), mode }, controller.signal);
       if (controller.signal.aborted) return;
       setReview(value);
       setReviewState('');
     } catch (error) {
-      if (!controller.signal.aborted) setReviewState(message(error));
+      if (!controller.signal.aborted) {
+        setReviewState(message(error));
+        if (error instanceof ApiError && error.code === 'AI_CONSENT_REQUIRED') setConsentIntent({ mode, selection });
+      }
     } finally {
       if (!controller.signal.aborted) setReviewBusy(false);
     }
   }
 
-  function requestReview(mode: ReviewMode, selection: Chosen) {
-    if (!confirmed.current) {
-      setReviewMode(mode);
-      setReviewInput(selection);
-      disclosure.current?.showModal();
-      return;
-    }
-    void explain(mode, selection);
-  }
-
   function keyboard(event: React.KeyboardEvent) {
-    if (event.key === 'Escape' && !disclosure.current?.open) {
+    if (consentIntent) return;
+    if (event.key === 'Escape') {
       if (lookup) closeLookup();
       else if (side) closeSide();
     }
@@ -337,7 +281,7 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
     if (finishing || current.completedOn) return;
     setFinishing(true);
     try {
-      const result = await api<{ completedOn: string }>('/articles/' + article.id + '/finish', { method: 'POST' });
+      const result = await articleApi.finish(article.id);
       setCurrent((previous) => ({ ...previous, completedOn: result.completedOn, progress: 100 }));
       notify('已打卡 · ' + result.completedOn);
     } catch (error) { notify(message(error)); }
@@ -362,6 +306,7 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
       <label>主题 <select value={preferences.theme} onChange={(event) => savePreferences({ ...preferences, theme: event.target.value === 'dark' ? 'dark' : 'light' })}>
         <option value="light">浅色</option><option value="dark">深色</option>
       </select></label>
+      <button onClick={() => setConsentIntent('manage')}>管理 AI 同意</button>
     </div>}
     </div>
     <div className={'reader-layout' + (side ? ' with-side' : '')} style={readerStyle}>
@@ -375,11 +320,12 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
         {!isGuide && <div className="row selection-tools">
           <span className="muted grow">划选英文查词，也可按 Alt+L。</span>
           <button disabled={!chosen} onClick={() => { const choice = remember() ?? chosenRef.current; if (choice) showDefinition(choice); }}>查所选内容</button>
-          <button disabled={!chosen} onClick={() => { const choice = remember() ?? chosenRef.current; if (choice) requestReview('syntax', choice); }}>解析所选句</button>
+          <button disabled={!chosen} onClick={() => { const choice = remember() ?? chosenRef.current; if (choice) void explain('syntax', choice); }}>解析所选句</button>
         </div>}
         <div ref={bodyRef} id="article-body" lang={isGuide ? 'zh-CN' : 'en'} tabIndex={0}
           onPointerDown={() => { ignoreSelection.current = false; }}
           onPointerUp={chooseFromBody} onKeyUp={(event) => { if (event.shiftKey) remember(); }}>
+          {figuresAt(0)}
           {article.paragraphs.map((paragraph, index) => {
             const active = highlight?.position === index ? highlight : undefined;
             const previousPage = article.paragraphs[index - 1]?.lastPage ?? 0;
@@ -396,6 +342,7 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
               </div>}
               <p data-position={index}>{active ? <>{paragraph.text.slice(0, active.start)}
                 <mark>{paragraph.text.slice(active.start, active.end)}</mark>{paragraph.text.slice(active.end)}</> : paragraph.text}</p>
+              {figuresAt(index + 1)}
             </div>;
           })}
         </div>
@@ -420,11 +367,12 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
             <span>原件第 {page} 页</span>
             <button aria-label="下一页" disabled={page >= lastPage} onClick={() => setPage(page + 1)}>›</button>
           </div>
-          <PdfView url={'/api/articles/' + article.id + '/pdf'} page={page} />
+          <PdfView document={sourcePdf?.document} error={sourcePdf?.error} page={page} />
         </> : <>
           {reviewState && <p role="status">{reviewState}</p>}
-          {reviewState && !reviewBusy && reviewInput && <button className="retry" onClick={() => requestReview(reviewMode, reviewInput)}>重试</button>}
+          {reviewState && !reviewBusy && reviewInput && <button className="retry" onClick={() => void explain(reviewMode, reviewInput)}>重试</button>}
           {review && <>
+            {review.cached && <p className="muted">来自本机缓存</p>}
             <blockquote lang="en">{review.sentence}</blockquote>
             {review.mode === 'context' ? <><h3>{review.meaning}</h3><p>{review.usage}</p></> :
               <><p><strong>句子主干</strong> {review.core}</p><p><strong>参考译文</strong> {review.translation}</p></>}
@@ -455,23 +403,14 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
         {lookupFailed && <button onClick={() => showDefinition(lookup)}>重试查词</button>}
         {isTerm(lookup.text) && <>
           <button disabled={saving || saved} onClick={() => void addWord()}>{saved ? '已收藏' : '收藏到生词本'}</button>
-          <button onClick={() => requestReview('context', lookup)}>解释这句里的意思</button>
+          <button onClick={() => void explain('context', lookup)}>解释这句里的意思</button>
         </>}
-        <button onClick={() => requestReview('syntax', lookup)}>解析这个句子</button>
+        <button onClick={() => void explain('syntax', lookup)}>解析这个句子</button>
       </div>
     </aside>}
-    <dialog ref={disclosure}>
-      <h2>使用 DeepSeek 解释</h2>
-      <p>解释词义时会发送所选词或短语和它所在的原句。解析句子时只发送该原句。</p>
-      <div className="row dialog-actions">
-        <button onClick={() => disclosure.current?.close()}>取消</button>
-        <button className="primary" onClick={() => {
-          confirmed.current = true;
-          localStorage.setItem('press-reader-ai-consent-v1', 'yes');
-          disclosure.current?.close();
-          if (reviewInput) void explain(reviewMode, reviewInput);
-        }}>同意并生成</button>
-      </div>
-    </dialog>
+    {consentIntent && <AiConsentDialog forReview={consentIntent !== 'manage'} onClose={() => setConsentIntent(undefined)}
+      onContinue={() => {
+        if (consentIntent !== 'manage') void explain(consentIntent.mode, consentIntent.selection);
+      }} notify={notify} />}
   </section>;
 }

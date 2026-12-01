@@ -1,35 +1,17 @@
-export type Theme = 'light' | 'dark';
-export type Mastery = '生疏' | '熟悉' | '已掌握';
-export const masteryLevels: Mastery[] = ['生疏', '熟悉', '已掌握'];
-export type Preferences = { size: number; leading: number; theme: Theme };
-export type Difficulty = { level: '入门' | '进阶' | '挑战'; reasons: string[] };
-export type Summary = {
-  id: string; title: string; source: string; kind: 'guide' | 'pdf' | 'text';
-  difficulty: Difficulty | null; createdAt: string; paragraphCount: number;
-  firstPage: number | null; lastPage: number | null; totalPages: number | null;
-  lastPosition: number | null; farthestPosition: number | null; completedOn: string | null; progress: number;
-};
-export type Paragraph = { text: string; firstPage: number | null; lastPage: number | null; pageStarts: number[] };
-export type Article = Summary & { paragraphs: Paragraph[] };
-export type Selection = { articleId: string; position: number; start: number; end: number };
-export type Definition = { term: string; head: string; definition: string | null; inflectedDefinition?: string };
-export type Occurrence = ParagraphSource & {
-  id: number; articleId: string | null; articleTitle: string; position: number; sentence: string; form: string;
-};
-type ParagraphSource = Pick<Paragraph, 'firstPage' | 'lastPage'>;
-export type Word = { term: string; definition: string | null; mastery: Mastery; occurrences: Occurrence[] };
-export type ReviewMode = 'context' | 'syntax';
-export type ReviewPart = { label: string; explanation: string; quote: string; start: number; end: number };
-export type Explanation = {
-  sentence: string; sentenceOffset: number; parts: ReviewPart[]; cached: boolean;
-} & ({ mode: 'context'; meaning: string; usage: string } | { mode: 'syntax'; core: string; translation: string });
-export type CalendarRecord = { id: string; title: string; source: string; day: string };
+import { response as contract, type AiConsent, type ArticleDraft, type ReadingProgressUpdate, type ReviewRequest,
+  type Selection } from '../shared/contracts';
+export { masteryLevels } from '../shared/contracts';
+export type {
+  Article, CalendarRecord, Definition, Explanation, Mastery, Paragraph, Preferences, ReviewMode, Summary, Word,
+} from '../shared/contracts';
 
 export class ApiError extends Error {
   constructor(message: string, public code?: string) { super(message); }
 }
 
-export async function api<T>(path: string, options?: { method?: string; body?: unknown; signal?: AbortSignal; keepalive?: boolean }): Promise<T> {
+type RequestOptions = { method?: string; body?: unknown; signal?: AbortSignal; keepalive?: boolean };
+
+export async function api<T>(path: string, options?: RequestOptions): Promise<T> {
   let response: Response;
   try {
     response = await fetch('/api' + path, {
@@ -47,6 +29,29 @@ export async function api<T>(path: string, options?: { method?: string; body?: u
   }
   return response.status === 204 ? undefined as T : await response.json() as T;
 }
+
+async function request<T>(path: string, matches: (value: unknown) => value is T, options?: RequestOptions): Promise<T> {
+  const result = await api<unknown>(path, options);
+  if (!matches(result)) throw new ApiError('本地服务返回了不兼容的数据，请刷新页面后重试。', 'INVALID_RESPONSE');
+  return result;
+}
+
+export const articleApi = {
+  list: (signal: AbortSignal) => request('/articles', contract.articleList, { signal }),
+  get: (id: string, signal?: AbortSignal) => request('/articles/' + id, contract.article, { signal }),
+  save: (body: ArticleDraft) => request('/articles', contract.savedArticle, { method: 'POST', body }),
+  savePosition: (id: string, body: ReadingProgressUpdate) =>
+    request('/articles/' + id + '/position', contract.progress, { method: 'PUT', body, keepalive: true }),
+  finish: (id: string) => request('/articles/' + id + '/finish', contract.completion, { method: 'POST' }),
+};
+
+export const saveWord = (body: Selection) => request('/words', contract.savedWord, { method: 'POST', body });
+
+export const aiApi = {
+  explain: (body: ReviewRequest, signal: AbortSignal) => request('/ai', contract.explanation, { method: 'POST', body, signal }),
+  consent: (signal: AbortSignal) => request('/ai/consent', contract.aiConsent, { signal }),
+  saveConsent: (body: AiConsent, signal: AbortSignal) => request('/ai/consent', contract.aiConsent, { method: 'PUT', body, signal }),
+};
 
 export const message = (error: unknown) => error instanceof Error ? error.message : '操作失败，请重试。';
 export const articleUrl = (id: string, position?: number, page?: number) =>
