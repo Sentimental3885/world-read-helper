@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Editorial Marginalia · 截图对照</title>
+<link rel="stylesheet" href="../exploration.css">
+<style>
+  .gallery { margin-inline: auto; width: min(100% - 36px, 1490px); padding-block: 28px 48px; }
+  .gallery-header { border-bottom: 1px solid var(--boundary); padding-bottom: 19px; }
+  .gallery-header > a, nav a { color: var(--green); }
+  h1 { margin-top: 13px; font: 600 clamp(28px, 4.8vw, 51px)/1.1 var(--serif); }
+  nav { display: flex; flex-wrap: wrap; gap: 6px 17px; margin-top: 14px; }
+  section { padding-block: 27px; border-bottom: 1px solid var(--rule); }
+  section h2 { font-size: 21px; margin-bottom: 13px; }
+  .comparison-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+  article { min-width: 0; }
+  article h3 { font-size: 15px; border-top: 2px solid var(--green); padding-top: 7px; }
+  figure { margin: 9px 0 17px; text-align: center; }
+  figure a { display: block; }
+  figure img { display: block; width: 100%; height: auto; border: 1px solid var(--rule); }
+  .mobile { max-width: 185px; margin-inline: auto; }
+  figcaption { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  @media (max-width: 750px) { .comparison-row { grid-template-columns: 1fr; } }
+</style>
+<main class="gallery">
+  <header class="gallery-header">
+    <a href="../index.html">返回可操作原型</a>
+    <h1>Editorial Marginalia 截图对照</h1>
+    <p>同一篇外刊、同一尺寸。点击截图查看原图。</p>
+    <nav id="gallery-nav" aria-label="截图分类"></nav>
+  </header>
+  <div id="gallery-groups"></div>
+</main>
+<script>
+  const library = [['library-cover','杂志封面'], ['library-directory','编辑目录'], ['library-room','个人阅读室']];
+  const reader = [['reader-quiet','沉浸阅读'], ['reader-marginal','页边批注'], ['reader-desk','专业工作台']];
+  const groups = [
+    ['library','书架',library,''], ['reader','正常阅读',reader,''],
+    ['lookup','划词释义',reader,'-lookup'], ['original','PDF 原页',reader,'-original'],
+    ['empty','空书架',library,'-empty'],
+    ['dark','深色主题',[library[0],reader[1]],'-dark']
+  ];
+  const devices = [['desktop','1440 × 900',1440,900],['mobile','360 × 800',360,800]];
+  document.querySelector('#gallery-nav').innerHTML = groups.map(([id,title])=>'<a href="#'+id+'">'+title+'</a>').join('');
+  function figure(name, label, suffix, [device,dimensions,width,height]) {
+    const source=name+suffix+'-'+device+'.png';
+    return '<figure class="'+device+'"><a href="'+source+'"><img src="'+source+'" alt="'+label+'，'+dimensions+'" width="'+width+'" height="'+height+'" loading="lazy"></a><figcaption>'+dimensions+'</figcaption></figure>';
+  }
+  document.querySelector('#gallery-groups').innerHTML = groups.map(([id,title,items,suffix])=>
+    '<section id="'+id+'"><h2>'+title+'</h2><div class="comparison-row">'+items.map(([name,label])=>
+      '<article><h3>'+label+'</h3>'+devices.map(device=>figure(name,label,suffix,device)).join('')+'</article>').join('')+'</div></section>').join('');
+</script>
+</html>

@@ -1,0 +1,197 @@
+:root {
+  --motion-instant: 0ms;
+  --motion-fast: 100ms;
+  --motion-quick: 150ms;
+  --motion-normal: 200ms;
+  --motion-moderate: 250ms;
+  --motion-slow: 300ms;
+  --motion-settle: cubic-bezier(.22, .65, .3, 1);
+  --motion-leave: cubic-bezier(.45, 0, .7, 1);
+  --motion-control: cubic-bezier(.2, 0, .2, 1);
+  --motion-shift: 4px;
+  --motion-overlay-shift: 7px;
+  background: var(--paper);
+}
+
+/* The header is live throughout navigation. Only main has a transition snapshot. */
+:root[data-route-motion] { view-transition-name: none; }
+:root[data-route-motion] #main-content { view-transition-name: page-content; }
+::view-transition { pointer-events: none; }
+::view-transition-group(page-content) { animation: none; }
+::view-transition-image-pair(page-content) { isolation: auto; }
+::view-transition-old(page-content), ::view-transition-new(page-content) { mix-blend-mode: normal; height: 100%; object-fit: none; object-position: left top; }
+::view-transition-old(page-content) { animation: page-out var(--motion-fast) var(--motion-leave) both; }
+::view-transition-new(page-content) { animation: page-in var(--motion-quick) var(--motion-settle) both; }
+:root:has(.overview-heading)::view-transition-new(page-content) { --motion-shift: 0px; }
+@keyframes page-out { to { opacity: 0; } }
+@keyframes page-in { from { opacity: .78; translate: 0 var(--motion-shift); } }
+
+:where(button, .button, input, select, textarea, summary, a) {
+  transition: color var(--motion-fast) var(--motion-control),
+    background-color var(--motion-fast) var(--motion-control),
+    border-color var(--motion-fast) var(--motion-control),
+    text-decoration-color var(--motion-fast) var(--motion-control);
+}
+:where(button, .button) { transition-property: color, background-color, border-color, text-decoration-color, box-shadow; }
+:where(input, select, textarea):focus-visible { border-color: var(--accent); }
+:where(button, .button, summary):not(:disabled, [aria-disabled="true"]):active {
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+:where(button, .button):focus-visible { z-index: 1; }
+.masthead nav a { position: relative; }
+.masthead nav a[aria-current] { border-color: transparent; }
+.masthead nav a::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -2px;
+  height: 2px;
+  background: var(--accent);
+  opacity: 0;
+  scale: .6 1;
+  transition: opacity var(--motion-quick), scale var(--motion-normal) var(--motion-settle);
+}
+.masthead nav a[aria-current]::after { opacity: 1; scale: 1; }
+.masthead nav a:active { background: var(--wash); }
+.settings-switch-track { justify-content: flex-start; transition: background-color var(--motion-normal), border-color var(--motion-normal); }
+.settings-switch[aria-checked="true"] .settings-switch-track { justify-content: flex-start; }
+.settings-switch-track::before { transition: translate var(--motion-normal) var(--motion-settle), background-color var(--motion-normal); }
+.settings-switch[aria-checked="true"] .settings-switch-track::before { translate: 18px; }
+.word-source-toggle::before, .shelf-difficulty .level::after { transition: transform var(--motion-quick) var(--motion-settle); }
+
+/* Native disclosure and explicit inert regions use intrinsic block size. */
+.motion-disclosure[data-open="false"] { display: none; }
+@supports (interpolate-size: allow-keywords) and selector(details::details-content) {
+  :where(details, .motion-disclosure) { interpolate-size: allow-keywords; }
+  details::details-content, .motion-disclosure {
+    block-size: auto;
+    overflow: clip;
+    opacity: 1;
+    transition: block-size var(--motion-normal) var(--motion-settle), opacity var(--motion-quick),
+      content-visibility var(--motion-normal) allow-discrete, display var(--motion-normal) allow-discrete;
+  }
+  details:not([open])::details-content, .motion-disclosure[data-open="false"] { block-size: 0; opacity: 0; }
+  @starting-style { .motion-disclosure[data-open="true"] { block-size: 0; opacity: 0; } }
+}
+
+/* CSS holds the old paint in the top layer while native close restores focus. */
+dialog, .typography-popover {
+  opacity: 0;
+  translate: 0 var(--motion-overlay-shift);
+  transition: opacity var(--motion-quick) var(--motion-leave), translate var(--motion-quick) var(--motion-leave),
+    display var(--motion-quick) allow-discrete, overlay var(--motion-quick) allow-discrete;
+}
+dialog:not([open]), .typography-popover[data-open="false"] { pointer-events: none; }
+.typography-popover[data-open="false"] { display: none; }
+dialog[open], .typography-popover[data-open="true"] {
+  opacity: 1;
+  translate: none;
+  transition-duration: var(--motion-normal);
+  transition-timing-function: var(--motion-settle);
+}
+dialog::backdrop {
+  opacity: 0;
+  transition: opacity var(--motion-quick), display var(--motion-quick) allow-discrete, overlay var(--motion-quick) allow-discrete;
+}
+dialog[open]::backdrop { opacity: 1; transition-duration: var(--motion-normal); }
+dialog:not([open])::backdrop { pointer-events: none; }
+@starting-style {
+  dialog[open], .typography-popover[data-open="true"] { opacity: 0; translate: 0 var(--motion-overlay-shift); }
+  dialog[open]::backdrop { opacity: 0; }
+}
+
+/* The annotation follows the highlight horizontally at the margin and vertically in the text. */
+.reader-annotation {
+  opacity: 1;
+  transition: opacity var(--motion-quick) var(--motion-settle), translate var(--motion-normal) var(--motion-settle);
+}
+.reader-annotation[data-closing] { opacity: 0; pointer-events: none; }
+.selected-text, #article-body mark { border-radius: 2px; box-decoration-break: clone; }
+.reader-annotation blockquote { overflow-wrap: anywhere; }
+@starting-style { .reader-annotation { opacity: .35; } }
+@media (min-width: 1080px) {
+  .with-annotation .reader-annotation::before {
+    transform-origin: left center;
+    animation: annotation-line var(--motion-normal) var(--motion-settle) both;
+  }
+  .with-annotation .reader-annotation { translate: none; }
+  .with-annotation .reader-annotation[data-closing] { translate: var(--motion-shift) 0; }
+  @starting-style { .with-annotation .reader-annotation { translate: var(--motion-shift) 0; } }
+}
+@keyframes annotation-line { from { opacity: .35; scale: 0 1; } }
+@supports (interpolate-size: allow-keywords) {
+  .reader-layout:not(.with-annotation) .reader-annotation {
+    interpolate-size: allow-keywords;
+    block-size: auto;
+    overflow: clip;
+    transition: opacity var(--motion-quick), block-size var(--motion-normal) var(--motion-settle),
+      padding-block var(--motion-normal) var(--motion-settle), margin-block-start var(--motion-normal) var(--motion-settle);
+  }
+  .reader-layout:not(.with-annotation) .reader-annotation[data-closing] { block-size: 0; padding-block: 0; margin-block-start: 0; }
+  @starting-style {
+    .reader-layout:not(.with-annotation) .reader-annotation { block-size: 0; padding-block: 0; margin-block-start: 0; }
+  }
+}
+.with-side .reader-side {
+  opacity: 1;
+  transition: opacity var(--motion-quick) var(--motion-settle), translate var(--motion-quick) var(--motion-settle);
+}
+.reader-side[data-closing] { opacity: 0; translate: var(--motion-shift) 0; }
+@starting-style { .with-side .reader-side { opacity: .5; translate: var(--motion-shift) 0; } }
+.motion-result, .calendar-records, .dates tbody, .word-list-state, .shelf-empty,
+.shelf-list, .word-index, .file-summary, .workbench-bar, .pdf-sheet:not([hidden]) {
+  animation: content-reveal var(--motion-quick) var(--motion-settle) backwards;
+}
+@keyframes content-reveal { from { opacity: .65; } }
+.dates tbody:focus-within { animation: none; }
+.note-actions [data-confirmed], .article-end [data-confirmed] {
+  background: var(--wash);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+:where(button)[aria-disabled="true"] { cursor: default; }
+
+.toast {
+  background: var(--accent);
+  color: var(--button-ink);
+  padding: 9px 13px;
+  box-shadow: var(--shadow);
+  border-radius: 2px;
+  font-size: .875rem;
+  opacity: 0;
+  translate: 0 var(--motion-shift);
+  pointer-events: none;
+  transition: visibility var(--motion-quick) allow-discrete, opacity var(--motion-quick), translate var(--motion-quick) var(--motion-settle);
+}
+.toast.visible { opacity: 1; translate: none; padding: 9px 13px; }
+.motion-status:where(:not(:empty, [hidden])), :where(.feedback, .note-error) {
+  animation: content-reveal var(--motion-fast) var(--motion-settle) backwards;
+}
+.import-progress { position: relative; width: min(92px, 100%); height: 3px; background: var(--rule); }
+.import-progress progress { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
+.import-progress span {
+  position: absolute;
+  inset: 0;
+  background: var(--accent);
+  transform-origin: left center;
+  transition: scale var(--motion-quick) var(--motion-settle);
+}
+.import-notice[data-working] { color: var(--accent); }
+
+/* Theme transitions are armed only by a user action. Surfaces and controls opt in. */
+:root[data-theme-changing] :where(body, .reader-controls, .reader-annotation, .settings-preview,
+  .file-summary, .drop-zone, dialog, .typography-popover, .word-occurrences) {
+  transition: background-color var(--motion-normal) var(--motion-control), color var(--motion-normal) var(--motion-control),
+    border-color var(--motion-normal) var(--motion-control);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: var(--motion-instant);
+    --motion-quick: var(--motion-instant);
+    --motion-normal: var(--motion-instant);
+    --motion-moderate: var(--motion-instant);
+    --motion-slow: var(--motion-instant);
+    --motion-shift: 0px;
+    --motion-overlay-shift: 0px;
+  }
+}

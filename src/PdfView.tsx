@@ -33,18 +33,21 @@ export function useRemotePdf(url?: string) {
   return url && result?.url === url ? result : undefined;
 }
 
-export function PdfView({ document, page, error, overlay }: {
-  document?: PDFDocumentProxy; page: number; error?: string; overlay?: ReactNode;
+export function PdfView({ document, page, error, overlay, maxSide = 1440 }: {
+  document?: PDFDocumentProxy; page: number; error?: string; overlay?: ReactNode; maxSide?: number;
 }) {
-  return document ? <PdfCanvas document={document} page={page} overlay={overlay} /> :
-    <div className="pdf-view"><p role="status">{error || '正在加载 PDF 原件…'}</p></div>;
+  return document ? <PdfCanvas document={document} page={page} overlay={overlay} maxSide={maxSide} /> :
+    <div className="pdf-view"><p className="motion-status" role={error ? 'alert' : 'status'}>{error || '正在加载 PDF 原件…'}</p></div>;
 }
 
-function PdfCanvas({ document, page, overlay }: { document: PDFDocumentProxy; page: number; overlay?: ReactNode }) {
+function PdfCanvas({ document, page, overlay, maxSide }: {
+  document: PDFDocumentProxy; page: number; overlay?: ReactNode; maxSide: number;
+}) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const queue = useRef(Promise.resolve());
   const [rendered, setRendered] = useState<{ document: PDFDocumentProxy; page: number; status: string }>();
-  const status = rendered?.document === document && rendered.page === page ? rendered.status : '正在渲染原页…';
+  const current = rendered?.document === document && rendered.page === page ? rendered : undefined;
+  const status = current?.status ?? '正在渲染原页…';
   useEffect(() => {
     const controller = new AbortController();
     const canvas = canvasRef.current!;
@@ -54,7 +57,7 @@ function PdfCanvas({ document, page, overlay }: { document: PDFDocumentProxy; pa
       const pdf = await import('./pdf');
       if (controller.signal.aborted) return;
       try {
-        await pdf.drawPage(document, page, canvas, 1440, controller.signal);
+        await pdf.drawPage(document, page, canvas, maxSide, controller.signal);
         if (!controller.signal.aborted) setRendered({ document, page, status: '' });
       } catch (error) {
         if (!controller.signal.aborted) setRendered({ document, page, status: pdf.pdfError(error) });
@@ -65,9 +68,9 @@ function PdfCanvas({ document, page, overlay }: { document: PDFDocumentProxy; pa
       if (!controller.signal.aborted) setRendered({ document, page, status: '无法加载 PDF 渲染器。' });
     });
     return () => controller.abort();
-  }, [document, page]);
+  }, [document, page, maxSide]);
   return <div className="pdf-view">
-    {status && <p role="status">{status}</p>}
+    {status && <p className="motion-status" role={current ? 'alert' : 'status'}>{status}</p>}
     <div className="pdf-sheet" hidden={Boolean(status)}>
       <canvas ref={canvasRef} aria-label={'PDF 原页，第 ' + page + ' 页'} />
       {!status && overlay}

@@ -16,7 +16,7 @@ let service;
 
 function start() {
   service = spawn(process.execPath, ['server/index.mjs'], {
-    env: { ...process.env, PORT: '0', APP_DB_PATH: dbPath, DEEPSEEK_API_KEY: '' },
+    env: { ...process.env, PORT: '0', APP_DB_PATH: dbPath, DEEPSEEK_API_KEY: 'ignored-fixture-key', DEEPSEEK_MODEL: 'ignored-model' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   return new Promise((resolve, reject) => {
@@ -54,21 +54,33 @@ try {
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
   page.on('console', (event) => { if (event.type() === 'warning') console.log('Browser:', event.text()); });
-  const nav = (name) => page.getByRole('navigation').getByRole('link', { name, exact: true }).click();
+  const primaryNav = page.getByRole('navigation', { name: '主导航' });
+  const nav = (name) => primaryNav.getByRole('link', { name, exact: true }).click();
+  const openImport = async () => {
+    await nav('书架');
+    await page.locator('.shelf-actions').getByRole('link', { name: '导入 PDF', exact: true }).click();
+  };
   const button = (name) => page.getByRole('button', { name, exact: true });
   async function select(target, term, action = 'pointerup', occurrence = 1) {
     await target.scrollIntoViewIfNeeded();
     await target.evaluate((element, { term, action, occurrence }) => {
-      const node = element.firstChild;
       let start = -1;
       for (let index = 0; index < occurrence; index++) {
-        start = node.textContent.indexOf(term, start + 1);
+        start = element.textContent.indexOf(term, start + 1);
         if (start < 0) break;
       }
       if (start < 0) throw new Error('缺少所选文字：' + term);
       const range = document.createRange();
-      range.setStart(node, start);
-      range.setEnd(node, start + term.length);
+      const pointAt = (offset) => {
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          if (offset <= walker.currentNode.length) return [walker.currentNode, offset];
+          offset -= walker.currentNode.length;
+        }
+        throw new Error('选区超出段落');
+      };
+      range.setStart(...pointAt(start));
+      range.setEnd(...pointAt(start + term.length));
       getSelection().removeAllRanges();
       getSelection().addRange(range);
       if (action === 'pointerup') {
@@ -124,6 +136,8 @@ try {
   await page.route(importEndpoint, failSave);
   await button('保存并阅读').click();
   await page.getByText('测试保存失败，可重试。').waitFor();
+  assert.equal(await page.locator('.workbench-bar').getByRole('alert').innerText(), '测试保存失败，可重试。');
+  assert.equal(await button('保存并阅读').evaluate((element) => document.activeElement === element), true);
   await button('上一页').click();
   assert.match(await first.inputValue(), /The final edit/);
   assert.equal((await (await fetch(base + '/api/articles')).json()).length, 1);
@@ -144,6 +158,10 @@ try {
   const failPosition = (route) => ++positionAttempts === 1
     ? route.fulfill({ status: 500, json: { message: '位置保存失败' } }) : route.continue();
   await page.route(positionEndpoint, failPosition);
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise(requestAnimationFrame);
+  });
   await page.evaluate(() => {
     const paragraphs = document.querySelectorAll('#article-body p');
     for (const position of [6, 3]) {
@@ -163,6 +181,25 @@ try {
   await page.locator('.reader-side canvas').waitFor();
   await page.getByText('原件第 2 页', { exact: true }).waitFor();
   assert.equal(pdfRequests, 1);
+  const preview = button('查看原页大图');
+  await preview.click();
+  const largePdf = page.getByRole('dialog', { name: 'PDF 原版' });
+  const largeCanvas = largePdf.locator('canvas[aria-label="PDF 原页，第 2 页"]');
+  await largeCanvas.waitFor();
+  const fitted = await largeCanvas.boundingBox();
+  await button('放大').click();
+  await largePdf.getByText('125%', { exact: true }).waitFor();
+  assert.ok((await largeCanvas.boundingBox()).width > fitted.width);
+  assert.ok(await largePdf.locator('.pdf-zoom-viewport').evaluate((element) => element.scrollWidth > element.clientWidth));
+  await button('缩小').click();
+  await button('缩小').click();
+  await largePdf.getByText('75%', { exact: true }).waitFor();
+  await button('适应宽度').click();
+  await largePdf.getByText('100%', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await largePdf.waitFor({ state: 'hidden' });
+  assert.equal(await preview.evaluate((element) => element === document.activeElement), true);
+  await page.getByText('原件第 2 页', { exact: true }).waitFor();
   await button('上一页').click();
   await button('下一页').click();
   await button('上一页').click();
@@ -178,10 +215,12 @@ try {
   await button('关闭释义').click();
   await select(paragraph, 'cut', 'keyboard');
   await page.locator('.lookup').getByText(/减少/).first().waitFor();
+  assert.equal(await page.locator(':focus').innerText(), 'cut');
+  await page.keyboard.press('Tab');
+  assert.equal(await page.locator(':focus').innerText(), '核对 PDF 第 1 页');
   await button('解释这句里的意思').click();
-  await page.getByText('尚未配置 DeepSeek 密钥', { exact: false }).waitFor();
-  await button('重试').click();
-  await page.getByText('尚未配置 DeepSeek 密钥', { exact: false }).waitFor();
+  await page.getByText('请在设置中保存并启用一套 AI 接入配置。', { exact: true }).waitFor();
+  assert.equal(await page.locator('.reader-annotation').getByRole('button', { name: '重试', exact: true }).count(), 0);
   await button('关闭 AI 解释').click();
   const mockAi = '**/api/ai';
   const aiFailures = [
@@ -227,43 +266,190 @@ try {
   }
   await page.getByRole('heading', { name: '减少' }).waitFor();
   await page.getByRole('button', { name: /可定位的解释/ }).click();
-  assert.equal(await page.locator('#article-body mark').innerText(), 'cut energy use');
+  assert.equal(await page.locator('#article-body [data-text-offset] mark').innerText(), 'cut energy use');
+  assert.equal(await page.locator('.note-sentence mark').innerText(), 'cut');
   await button('关闭 AI 解释').click();
   await select(paragraph, 'cut');
   await button('解析这个句子').click();
   await page.getByText('树木也能在炎热的夏日减少能耗。', { exact: false }).waitFor();
   await page.getByText('来自本机缓存', { exact: true }).waitFor();
   await page.getByRole('button', { name: /可定位的解释/ }).click();
-  assert.equal(await page.locator('#article-body mark').innerText(), 'Trees can also cut energy use');
+  assert.equal(await page.locator('#article-body [data-text-offset] mark').innerText(), 'Trees can also cut energy use');
   await page.screenshot({ path: resolve(output, 'desktop-syntax-mock.png') });
   await button('关闭 AI 解释').click();
   await page.unroute(mockAi);
+  const toolbarBefore = await page.locator('.reader-controls').boundingBox();
   await button('Aa 排版').click();
-  await button('管理 AI 同意').click();
-  await button('撤回同意').click();
-  await page.getByText('已撤回 AI 外发同意。').waitFor();
+  const typography = page.getByRole('group', { name: '排版微调' });
+  await typography.waitFor();
+  assert.equal((await page.locator('.reader-controls').boundingBox()).height, toolbarBefore.height);
+  assert.equal(await typography.getByLabel('主题').count(), 0);
+  await typography.getByRole('slider', { name: '字号' }).fill('24');
+  await typography.getByRole('slider', { name: '行距' }).fill('1.95');
+  await page.screenshot({ path: resolve(output, 'desktop-typography.png') });
+  await page.keyboard.press('Escape');
+  await typography.waitFor({ state: 'hidden' });
+  assert.equal(await button('Aa 排版').evaluate((element) => element === document.activeElement), true);
+  const missingSettings = (route) => route.fulfill({ status: 404, json: { code: 'NOT_FOUND', message: '接口不存在。' } });
+  await page.route('**/api/ai/settings', missingSettings);
+  await nav('设置');
+  await page.getByRole('heading', { name: '文章内容发送权限' }).waitFor();
+  assert.equal(await page.getByRole('navigation', { name: '设置目录' }).count(), 0);
+  await page.getByRole('alert').getByText(/请重启外刊学习助手的本地服务/).waitFor();
+  await page.unroute('**/api/ai/settings', missingSettings);
+  await button('重试读取接入设置').click();
+  await page.getByText('当前无保存的配置', { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('API 密钥').count(), 0);
+  await page.locator('.toast.visible').waitFor({ state: 'hidden' });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({ path: resolve(output, 'ai-settings-empty.png'), fullPage: true });
+  const addConfig = button('新增配置');
+  await addConfig.click();
+  const addDialog = page.getByRole('dialog', { name: '新增 AI 配置' });
+  await addDialog.waitFor();
+  assert.equal(await addDialog.getByLabel('厂商').evaluate((element) => element === document.activeElement), true);
+  await page.keyboard.press('Escape');
+  await addDialog.waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => document.activeElement?.textContent === '新增配置');
+  await addConfig.click();
+  await addDialog.waitFor();
+  const testKey = 'fixture-local-key';
+  await addDialog.getByLabel('API 密钥').fill(testKey);
+  const failConfigSave = (route) => route.request().method() === 'PUT'
+    ? route.fulfill({ status: 500, json: { message: '测试配置保存失败。' } }) : route.fallback();
+  await page.route('**/api/ai/settings', failConfigSave);
+  await addDialog.getByRole('button', { name: '保存配置' }).click();
+  await addDialog.getByRole('alert').getByText('测试配置保存失败。').waitFor();
+  assert.equal(await addDialog.getByLabel('API 密钥').inputValue(), testKey);
+  await page.unroute('**/api/ai/settings', failConfigSave);
+  await addDialog.getByRole('button', { name: '保存配置' }).click();
+  await addDialog.waitFor({ state: 'hidden' });
+  await page.getByText('配置已保存。', { exact: true }).waitFor();
+  const aiSettings = await (await fetch(base + '/api/ai/settings')).json();
+  const deepseek = aiSettings.profiles[0];
+  assert.equal(deepseek.provider, 'deepseek');
+  assert.notEqual(deepseek.model, 'ignored-model');
+  assert.equal(JSON.stringify(aiSettings).includes(testKey), false);
+  const permission = page.getByRole('switch', { name: '允许发送文章内容' });
+  assert.equal(await permission.getAttribute('aria-checked'), 'true');
+  const failPermission = (route) => route.request().method() === 'PUT'
+    ? route.fulfill({ status: 500, json: { message: '测试授权保存失败。' } }) : route.fallback();
+  await page.route('**/api/ai/consent', failPermission);
+  await permission.focus();
+  await page.keyboard.press('Space');
+  await page.getByRole('alert').getByText('测试授权保存失败。').waitFor();
+  assert.equal(await permission.getAttribute('aria-checked'), 'true');
+  assert.equal(await permission.evaluate((element) => element === document.activeElement), true);
+  await page.unroute('**/api/ai/consent', failPermission);
+  await page.keyboard.press('Space');
+  await permission.getByText('不允许发送', { exact: true }).waitFor();
+  assert.equal(await permission.getAttribute('aria-checked'), 'false');
   assert.equal((await (await fetch(base + '/api/ai/consent')).json()).granted, false);
-  await page.getByRole('slider', { name: '字号' }).fill('24');
-  await page.getByRole('slider', { name: '行距' }).fill('1.95');
+  assert.equal(await page.getByRole('slider', { name: '字号' }).inputValue(), '24');
+  await button('编辑配置').click();
+  const editDialog = page.getByRole('dialog', { name: '编辑 AI 配置' });
+  await editDialog.waitFor();
+  assert.equal(await editDialog.getByLabel('API 密钥').inputValue(), '');
+  assert.equal(await editDialog.getByLabel('模型名称', { exact: true }).inputValue(), deepseek.model);
+  await page.screenshot({ path: resolve(output, 'ai-settings-edit.png') });
+  await editDialog.getByRole('button', { name: '保存配置' }).click();
+  await editDialog.waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => document.activeElement?.textContent === '编辑配置');
+  await button('新增配置').click();
+  await page.getByLabel('厂商').selectOption('openai');
+  await page.getByLabel('模型名称', { exact: true }).selectOption('gpt-5.4');
+  await page.getByLabel('API 密钥').fill('fixture-openai-key');
+  await button('保存配置').click();
+  await page.getByText('配置已保存。', { exact: true }).waitFor();
+  const savedProfiles = await (await fetch(base + '/api/ai/settings')).json();
+  assert.equal(savedProfiles.activeId, deepseek.id);
+  assert.equal(savedProfiles.profiles.length, 2);
+  const activeProfile = page.getByLabel('当前接入');
+  await activeProfile.selectOption(savedProfiles.profiles[1].id);
+  await page.getByText('已切换 AI 接入。').waitFor();
+  await page.getByText(/向 OpenAI 发送原句/).waitFor();
+  await permission.getByText('不允许发送', { exact: true }).waitFor();
+  await permission.click();
+  await permission.getByText('已允许发送', { exact: true }).waitFor();
+  await activeProfile.selectOption(deepseek.id);
+  await permission.getByText('不允许发送', { exact: true }).waitFor();
+  assert.equal((await (await fetch(base + '/api/ai/consent')).json()).granted, false);
+  await page.locator('.toast.visible').waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.evaluate(() => { document.activeElement?.blur(); window.scrollTo(0, 0); });
+  await page.screenshot({ path: resolve(output, 'desktop-ai-profiles.png'), fullPage: true });
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.screenshot({ path: resolve(output, 'mobile-ai-profiles.png'), fullPage: true });
+  await addConfig.click();
+  await addDialog.waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.screenshot({ path: resolve(output, 'ai-settings-add-mobile.png') });
+  await addDialog.getByRole('button', { name: '取消' }).click();
+  await addDialog.waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 1270, height: 850 });
+  page.once('dialog', (dialog) => dialog.accept());
+  await button('删除配置').click();
+  await page.getByText('配置已删除。', { exact: true }).waitFor();
+  assert.equal(await activeProfile.inputValue(), '');
+  assert.equal(await activeProfile.locator('option').count(), 2);
+  await page.screenshot({ path: resolve(output, 'desktop-settings.png') });
   await page.getByLabel('主题').selectOption('dark');
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+  await nav('阅读器');
+  await page.getByRole('heading', { name: 'Trees in the City' }).waitFor();
   await page.locator('#article-body p').last().scrollIntoViewIfNeeded();
   await waitForLocal(base + '/api/articles/' + id, (article) => article.lastPosition > 0, '保存滚动后的段落');
   await button('读完并打卡').click();
   await button('已读完并打卡').waitFor();
   const completed = await (await fetch(base + '/api/articles/' + id)).json();
   await nav('打卡日历');
-  await page.locator('.day-records').getByRole('link', { name: 'Trees in the City' }).waitFor();
+  const completedLink = page.locator('.day-records').getByRole('link', { name: 'Trees in the City' });
+  await completedLink.waitFor();
+  const completedDay = page.locator('#calendar-day-' + completed.completedOn);
+  assert.equal(await completedDay.getAttribute('aria-current'), 'date');
+  const previousDate = new Date(completed.completedOn + 'T12:00:00Z');
+  previousDate.setUTCDate(previousDate.getUTCDate() - 1);
+  const previousDay = page.locator('#calendar-day-' + previousDate.toISOString().slice(0, 10));
+  await completedDay.focus();
+  await page.keyboard.press('ArrowLeft');
+  await previousDay.waitFor();
+  assert.equal(await previousDay.getAttribute('aria-pressed'), 'true');
+  assert.equal(await previousDay.evaluate((element) => element === document.activeElement), true);
+  await button('回到今天').click();
+  await completedLink.click();
+  await page.getByRole('heading', { name: 'Trees in the City' }).waitFor();
+  await page.goBack();
+  await completedLink.waitFor();
+  assert.equal(await completedLink.evaluate((element) => element === document.activeElement), true);
   await nav('生词本');
   await page.getByRole('heading', { name: 'city' }).waitFor();
   await page.getByRole('searchbox').fill('cities');
-  await page.getByLabel('city的掌握度').selectOption('熟悉');
-  await waitForLocal(base + '/api/words', (words) => words[0]?.mastery === '熟悉', '保存掌握度');
-  await page.getByText('1 处原文').click();
-  await page.getByRole('link', { name: 'PDF 第 1 页' }).click();
+  const cityEntry = page.locator('.word-item').filter({ has: page.getByRole('heading', { name: 'city', exact: true }) });
+  const cityMastery = cityEntry.getByLabel('city的掌握度');
+  const masteryEndpoint = '**/api/words/city';
+  const failMastery = (route) => route.fulfill({ status: 500, json: { message: '测试掌握度更新失败。' } });
+  await page.route(masteryEndpoint, failMastery);
+  await cityMastery.focus();
+  await cityMastery.selectOption('熟悉');
+  await cityEntry.getByRole('alert').getByText('测试掌握度更新失败。').waitFor();
+  assert.equal(await cityMastery.inputValue(), '生疏');
+  assert.equal(await cityMastery.evaluate((element) => element === document.activeElement), true);
+  await page.unroute(masteryEndpoint, failMastery);
+  await cityEntry.getByRole('button', { name: '重试', exact: true }).click();
+  await waitForLocal(base + '/api/words', (words) => words[0]?.mastery === '熟悉', '重试保存掌握度');
+  await cityEntry.getByRole('button', { name: '1 处原文', exact: true }).click();
+  assert.equal(await cityEntry.locator('blockquote mark').innerText(), 'cities');
+  await cityEntry.getByRole('link', { name: 'PDF 第 1 页' }).click();
   await page.locator('.reader-side canvas').waitFor();
   await button('关闭 PDF 原版').click();
-  await page.getByRole('link', { name: '返回书架' }).click();
+  await page.goBack();
+  const restoredSource = cityEntry.getByRole('link', { name: 'PDF 第 1 页' });
+  await restoredSource.waitFor();
+  assert.equal(await page.getByRole('searchbox').inputValue(), 'cities');
+  assert.equal(await restoredSource.evaluate((element) => element === document.activeElement), true);
+  await nav('书架');
   await page.getByRole('link', { name: '继续阅读' }).waitFor();
 
   await stop();
@@ -275,7 +461,7 @@ try {
   assert.equal(restored.completedOn, completed.completedOn);
   assert.ok(restored.farthestPosition >= completed.farthestPosition);
   assert.equal((await (await fetch(base + '/api/preferences')).json()).size, 24);
-  await nav('导入');
+  await openImport();
   const image = await page.evaluate(async () => {
     await document.fonts.ready;
     const canvas = document.createElement('canvas');
@@ -320,7 +506,7 @@ try {
   await button('已读完并打卡').waitFor();
 
   if (realPdf) {
-    await nav('导入');
+    await openImport();
     await page.locator('input[type=file]').setInputFiles(resolve(realPdf));
     await page.getByLabel('结束页').fill('2');
     await button('提取正文').click();
@@ -353,7 +539,7 @@ try {
     await continueReading.click();
     await reportParagraphs.nth(location).waitFor();
     await page.waitForFunction((position) => {
-      const paragraphs = Array.from(document.querySelectorAll('#article-body p'));
+      const paragraphs = Array.from(document.querySelectorAll('#article-body [data-position]'));
       const candidate = paragraphs.find((paragraph) => paragraph.getBoundingClientRect().bottom >= 180);
       return Number(candidate?.dataset.position) === position && scrollY > 0;
     }, location);
@@ -373,22 +559,48 @@ try {
   await page.locator('.lookup').getByText('词典词头').waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
   const panel = await page.locator('.lookup').boundingBox();
-  assert.ok(panel.y >= 0 && panel.y + panel.height <= 801);
+  const selectedParagraph = await paragraph.boundingBox();
+  assert.ok(panel.y >= selectedParagraph.y + selectedParagraph.height);
+  await page.locator('.lookup').scrollIntoViewIfNeeded();
   await page.screenshot({ path: resolve(output, 'mobile-lookup.png') });
-  await button('关闭释义').click();
-  await button('原版第 2 页').click();
+  const sourceButton = button('核对 PDF 第 1 页');
+  await sourceButton.click();
   await page.locator('.reader-side canvas').waitFor();
-  const original = await page.locator('.reader-side').boundingBox();
+  const dialog = page.getByRole('dialog', { name: 'PDF 原版' });
+  const original = await dialog.boundingBox();
   assert.equal(original.width, 360);
   assert.equal(original.height, 800);
-  await button('关闭 PDF 原版').click();
-  await nav('导入');
+  assert.equal(await page.locator(':focus').getAttribute('aria-label'), '关闭 PDF 原版');
+  for (const key of ['Tab', 'Tab', 'Shift+Tab', 'Shift+Tab']) {
+    await page.keyboard.press(key);
+    assert.ok(await page.evaluate(() => Boolean(document.activeElement?.closest('.reader-pdf-dialog'))));
+  }
+  await button('放大').click();
+  await dialog.getByText('125%', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator(':focus').innerText(), '核对 PDF 第 1 页');
+  const continuation = paragraph.locator('..').locator('.paragraph-continuation');
+  await select(continuation, 'cut');
+  assert.equal(await page.locator('.lookup .note-sentence blockquote').innerText(),
+    'Trees can also cut energy use on hot summer days.');
+  await button('关闭释义').click();
+  await openImport();
   await upload('mobile-preview.pdf', textPdf());
   await page.locator('.original-preview canvas').waitFor();
-  await button('提取正文').click();
-  await page.getByRole('textbox', { name: '第 1 页正文' }).waitFor();
+  await button('提取正文').focus();
+  await page.keyboard.press('Enter');
+  const mobileDraft = page.getByRole('textbox', { name: '第 1 页正文' });
+  await mobileDraft.waitFor();
+  assert.equal(await mobileDraft.evaluate((element) => document.activeElement === element), true);
+  await mobileDraft.evaluate((element) => element.setSelectionRange(4, 12));
   await button('原页').click();
   await page.locator('.original-preview canvas').waitFor();
+  await mobileDraft.waitFor({ state: 'hidden' });
+  await button('正文').click();
+  assert.deepEqual(await mobileDraft.evaluate((element) => [element.selectionStart, element.selectionEnd]), [4, 12]);
+  await button('原页').click();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
   await page.screenshot({ path: resolve(output, 'mobile-import.png') });
   await button('正文').click();
@@ -433,15 +645,24 @@ try {
   await page.locator('.shelf-item').filter({ hasText: 'Trees in the City' }).waitFor({ state: 'detached' });
   await nav('阅读器');
   await page.getByRole('heading', { name: '快速开始' }).waitFor();
+  await page.getByRole('link', { name: '导入 PDF', exact: true }).waitFor();
+  await page.getByRole('link', { name: '粘贴正文', exact: true }).waitFor();
+  await button('Aa 排版').click();
+  assert.equal(await typography.getByRole('slider', { name: '字号' }).inputValue(), '24');
+  await page.keyboard.press('Escape');
+  await typography.waitFor({ state: 'hidden' });
   await nav('生词本');
   await page.getByText('1 处原文').click();
   await page.getByText('Trees in the City（文章已删除）').waitFor();
+  assert.equal(await cityEntry.getByRole('link', { name: '回到段落', exact: true }).count(), 0);
+  assert.match(await cityEntry.locator('blockquote').innerText(), /The cities planted trees/);
   await nav('书架');
   await page.getByRole('link', { name: '粘贴正文' }).click();
   await page.getByLabel('文章标题').fill('Field Notes');
   await page.getByRole('textbox', { name: '英文正文' }).fill('A robin crossed the road.\n\nIt landed in the park.');
   await button('保存并阅读').click();
   await page.getByRole('heading', { name: 'Field Notes' }).waitFor();
+  await page.locator('.metadata summary').click();
   await page.getByText(/样本较少/).waitFor();
   const pastedId = new URL(page.url()).hash.split('/')[1];
   const touch = await browser.newContext({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true });
@@ -456,12 +677,12 @@ try {
       getSelection().removeAllRanges();
       getSelection().addRange(range);
     });
-    await touchPage.getByRole('complementary', { name: '划词释义' }).getByText('robin', { exact: true }).waitFor();
+    await touchPage.getByRole('complementary', { name: '划词释义' }).getByRole('heading', { name: 'robin', exact: true }).waitFor();
     await touchPage.getByRole('button', { name: '关闭释义' }).tap();
     await touchPage.getByRole('complementary', { name: '划词释义' }).waitFor({ state: 'hidden' });
   } finally { await touch.close(); }
   await page.setViewportSize({ width: 1270, height: 850 });
-  await nav('导入');
+  await openImport();
   await upload('continued.pdf', textPdf(3));
   await button('提取正文').click();
   await page.getByRole('textbox', { name: '第 1 页正文' }).waitFor();
@@ -495,12 +716,14 @@ try {
   await nav('生词本');
   const cut = page.locator('.word-item').filter({ has: page.getByRole('heading', { name: 'cut', exact: true }) });
   await cut.getByText('2 处原文').click();
+  assert.equal(await cut.locator('blockquote').count(), 2);
+  assert.equal(await cut.locator('blockquote mark').count(), 0);
   await cut.getByRole('link', { name: 'PDF 第 1 页' }).waitFor();
   await cut.getByRole('link', { name: 'PDF 第 2 页' }).click();
   await page.locator('.reader-side canvas').waitFor();
   await page.getByText('原件第 2 页', { exact: true }).waitFor();
 
-  await nav('导入');
+  await openImport();
   await upload('Photo essay.pdf', photosPdf());
   await button('提取正文').click();
   const firstPhoto = page.getByRole('group', { name: '插图 1', exact: true });
@@ -528,6 +751,21 @@ try {
   const manual = page.getByRole('group', { name: '插图 2', exact: true });
   await captionOf(manual).fill('A manually selected graphic.');
   await captionOf(firstPhoto).fill('Figure 1. A misty marsh at dawn.');
+  await firstPhoto.getByRole('button', { name: '在原页定位' }).click();
+  assert.equal(await page.locator('.figure-box.active').innerText(), '1');
+  await firstPhoto.getByRole('button', { name: '重画裁剪框' }).click();
+  await page.locator('.figure-overlay.drawing:focus').waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator(':focus').innerText(), '重画裁剪框');
+  await button('框选插图').focus();
+  await page.keyboard.press('Enter');
+  await page.locator('.figure-overlay.drawing:focus').waitFor();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Shift+ArrowDown');
+  await page.keyboard.press('Enter');
+  const keyboardPhoto = page.getByRole('group', { name: '插图 3', exact: true });
+  await keyboardPhoto.getByRole('button', { name: '移除候选' }).click();
 
   await page.getByLabel('结束页').fill('1');
   await button('应用页范围').click();

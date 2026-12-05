@@ -1,7 +1,31 @@
-import type { Selection } from '../shared/contracts';
+import type { Paragraph, Selection } from '../shared/contracts';
 
-export type Chosen = Selection & { text: string; x: number; y: number };
+export type Chosen = Selection & { text: string };
 const englishWords = /[a-z]+(?:['’–‑‐-][a-z]+)*/gi;
+const sentences = new Intl.Segmenter('en', { granularity: 'sentence' });
+
+export function sameSelection(first: Chosen | undefined, second: Chosen) {
+  return first?.articleId === second.articleId && first.position === second.position &&
+    first.start === second.start && first.end === second.end;
+}
+
+export function selectionContext(paragraph: Paragraph, { start, end }: Chosen) {
+  let sentence: string | undefined;
+  let sentenceEnd: number | undefined;
+  for (const { segment, index } of sentences.segment(paragraph.text)) {
+    if (index > start) break;
+    if (end <= index + segment.trimEnd().length) {
+      sentence = segment.trim();
+      sentenceEnd = index + segment.trimEnd().length;
+      break;
+    }
+  }
+  const { firstPage, lastPage, pageStarts } = paragraph;
+  const pageAt = (offset: number) => (firstPage ?? 1) + pageStarts.filter((offsetOnPage) => offsetOnPage <= offset).length;
+  const source = firstPage !== null && lastPage !== null ?
+    (pageStarts.length ? [pageAt(start), pageAt(end - 1)] : [firstPage, lastPage]) : undefined;
+  return { sentence, sentenceEnd, source };
+}
 
 export function isTerm(value: string) {
   const count = value.match(englishWords)?.length ?? 0;
@@ -20,19 +44,24 @@ export function readSelection(body: HTMLElement, articleId: string): Chosen | nu
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
   const range = selection.getRangeAt(0);
-  const paragraphAt = (node: Node) =>
-    (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>('[data-position]');
-  const first = paragraphAt(range.startContainer);
-  const last = paragraphAt(range.endContainer);
-  if (!first || first !== last || !body.contains(first)) return null;
-  const prefix = range.cloneRange();
-  prefix.setStart(first, 0);
-  prefix.setEnd(range.startContainer, range.startOffset);
-  const selected = range.toString();
+  const textAt = (node: Node) =>
+    (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>('[data-text-offset]');
+  const first = textAt(range.startContainer);
+  const last = textAt(range.endContainer);
+  const paragraph = first?.closest<HTMLElement>('[data-position]');
+  if (!first || !last || !paragraph || paragraph !== last.closest('[data-position]') || !body.contains(paragraph)) return null;
+  function offsetInParagraph(piece: HTMLElement, node: Node, offset: number) {
+    const prefix = document.createRange();
+    prefix.setStart(piece, 0);
+    prefix.setEnd(node, offset);
+    return Number(piece.dataset.textOffset) + prefix.toString().length;
+  }
+  const startOffset = offsetInParagraph(first, range.startContainer, range.startOffset);
+  const endOffset = offsetInParagraph(last, range.endContainer, range.endOffset);
+  const selected = Array.from(paragraph.querySelectorAll('[data-text-offset]'), (piece) => piece.textContent)
+    .join('').slice(startOffset, endOffset);
   const text = selected.trim();
   if (!/[a-z]/i.test(text) || text.length > 4000) return null;
-  const start = prefix.toString().length + selected.indexOf(text);
-  const rect = range.getBoundingClientRect();
-  return { articleId, position: Number(first.dataset.position), start, end: start + text.length,
-    text, x: rect.left, y: rect.bottom };
+  const start = startOffset + selected.indexOf(text);
+  return { articleId, position: Number(paragraph.dataset.position), start, end: start + text.length, text };
 }

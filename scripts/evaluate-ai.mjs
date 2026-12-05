@@ -3,6 +3,8 @@ import { resolve } from 'node:path';
 import { aiConsentVersion } from '../shared/contracts.ts';
 import { createStore } from '../server/store.mjs';
 import { createAi } from '../server/ai.mjs';
+import { aiSettingsPath, createAiSettings } from '../server/ai-settings.mjs';
+import { aiProviders } from '../shared/ai-providers.ts';
 import { contextual, syntax } from '../test/ai-samples.mjs';
 
 const output = resolve('test-results/ai-real.json');
@@ -22,15 +24,16 @@ if (reviewFlag !== -1) {
   process.exit(process.exitCode || 0);
 }
 
-if (!process.argv.includes('--live') || !process.env.DEEPSEEK_API_KEY?.trim()) {
-  console.error('实时评测需要 DEEPSEEK_API_KEY 和 --live 参数，固定英文样本将发送至 DeepSeek。');
+const { provider, apiKey, model } = createAiSettings({ path: aiSettingsPath() }).getConfig();
+if (!process.argv.includes('--live') || !apiKey) {
+  console.error('实时评测需要 --live 参数及应用内启用的 AI 接入配置。');
   process.exit(1);
 }
+console.log(`评测将向 ${aiProviders[provider].label} 发送固定英文样本。`);
 
-const model = process.env.DEEPSEEK_MODEL?.trim() || 'deepseek-flash';
 const store = createStore({ path: ':memory:', dictionaryPath: resolve('assets/dictionary.sqlite') });
-store.saveAiConsent({ version: aiConsentVersion, granted: true });
-const explain = createAi({ store, apiKey: process.env.DEEPSEEK_API_KEY.trim(), model });
+store.saveAiConsent({ version: aiConsentVersion, granted: true }, provider);
+const explain = createAi({ store, getConfig: () => ({ provider, apiKey, model }) });
 const samples = [
   ...contextual.map(([term, sentence, expected, form]) => ({ mode: 'context', term: form ?? term, sentence, expected })),
   ...syntax.map(([sentence, expected]) => ({ mode: 'syntax', sentence, expected })),
@@ -54,7 +57,7 @@ try {
     }
   }
   await mkdir(resolve('test-results'), { recursive: true });
-  await writeFile(output, JSON.stringify({ model, generatedAt: new Date().toISOString(), records }, null, 2) + '\n', 'utf8');
+  await writeFile(output, JSON.stringify({ provider, model, generatedAt: new Date().toISOString(), records }, null, 2) + '\n', 'utf8');
   console.log('评测结果已写入 ' + output + '，用 expected 逐条核对语义和句法。');
   if (records.some((record) => record.error)) process.exitCode = 1;
 } finally {

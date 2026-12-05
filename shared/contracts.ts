@@ -1,3 +1,5 @@
+import { isAiProvider, type AiProvider } from './ai-providers.ts';
+
 export type Theme = 'light' | 'dark';
 export type Mastery = '生疏' | '熟悉' | '已掌握';
 export const masteryLevels: Mastery[] = ['生疏', '熟悉', '已掌握'];
@@ -38,7 +40,7 @@ export type Explanation = {
   sentence: string; sentenceOffset: number; parts: ReviewPart[]; cached: boolean;
 } & ({ mode: 'context'; meaning: string; usage: string } | { mode: 'syntax'; core: string; translation: string });
 export type CalendarRecord = { id: string; title: string; source: string; day: string };
-export type AiConsent = { version: number; granted: boolean };
+export type AiConsent = { version: number; granted: boolean; provider?: AiProvider };
 
 export const pdfLimit = 25 * 1024 * 1024;
 export const pdfPageLimit = 50;
@@ -175,5 +177,6 @@ export const response = {
   completion: (value: unknown): value is Completion => isRecord(value) && isString(value.completedOn) && isString(value.completedAt),
   savedWord: (value: unknown): value is SavedWord => isRecord(value) && isString(value.term),
   explanation: isExplanation,
-  aiConsent: (value: unknown): value is AiConsent => isRecord(value) && isInteger(value.version) && typeof value.granted === 'boolean',
+  aiConsent: (value: unknown): value is AiConsent => isRecord(value) && isInteger(value.version) &&
+    typeof value.granted === 'boolean' && (value.provider === undefined || isAiProvider(value.provider)),
 };

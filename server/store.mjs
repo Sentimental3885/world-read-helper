@@ -297,16 +297,18 @@ export function createStore({ path, dictionaryPath, timezone = 'Asia/Shanghai' }
       }
     },
     removeWord: (term) => db.prepare('DELETE FROM words WHERE term = ?').run(term),
-    aiConsent() {
-      const saved = db.prepare("SELECT value FROM settings WHERE key = 'ai_consent'").get();
+    aiConsent(provider = 'deepseek') {
+      const key = provider === 'deepseek' ? 'ai_consent' : `ai_consent:${provider}`;
+      const saved = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
       const consent = saved ? JSON.parse(saved.value) : null;
       return { version: aiConsentVersion, granted: consent?.version === aiConsentVersion && consent.granted === true };
     },
-    saveAiConsent(input) {
+    saveAiConsent(input, provider = 'deepseek') {
       validateAiConsent(input);
       const consent = { version: input.version, granted: input.granted };
-      db.prepare("INSERT INTO settings VALUES ('ai_consent', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-        .run(JSON.stringify(consent));
+      const key = provider === 'deepseek' ? 'ai_consent' : `ai_consent:${provider}`;
+      db.prepare('INSERT INTO settings VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+        .run(key, JSON.stringify(consent));
       return consent;
     },
     cached(key) {

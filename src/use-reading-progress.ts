@@ -71,7 +71,8 @@ export function useReadingProgress(article: Article, bodyRef: RefObject<HTMLDivE
       const paragraphs = bodyRef.current?.querySelectorAll<HTMLElement>('[data-position]');
       if (!paragraphs?.length) return;
       const anchor = readingAnchor();
-      const visible = [...paragraphs].find((element) => element.getBoundingClientRect().bottom >= anchor);
+      // Scrolling rounds offsets to whole CSS pixels while text bounds can be fractional.
+      const visible = [...paragraphs].find((element) => element.getBoundingClientRect().bottom >= anchor - 1);
       const candidate = visible ?? paragraphs[paragraphs.length - 1];
       if (candidate.getBoundingClientRect().top >= window.innerHeight) return;
       const position = Number(candidate.dataset.position);

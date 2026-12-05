@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AiConsent } from '../shared/contracts';
-import { aiApi, message } from './api';
+import { aiProviders } from '../shared/ai-providers';
+import { aiApi, ApiError, message } from './api';
+import { afterOverlayExit } from './motion';
 
-export function AiConsentDialog({ forReview, onClose, onContinue, notify }: {
-  forReview: boolean;
+export function AiConsentDialog({ onClose, onContinue }: {
   onClose: () => void;
   onContinue: () => void;
-  notify: (text: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const saveRequest = useRef<AbortController | undefined>(undefined);
@@ -30,39 +30,38 @@ export function AiConsentDialog({ forReview, onClose, onContinue, notify }: {
     return () => request.abort();
   }, [attempt]);
 
-  async function change(granted: boolean) {
+  async function grant() {
     if (!consent || saving) return;
     const request = new AbortController();
     saveRequest.current = request;
     setSaving(true);
     setError('');
     try {
-      await aiApi.saveConsent({ ...consent, granted }, request.signal);
+      await aiApi.saveConsent({ ...consent, granted: true }, request.signal);
       if (request.signal.aborted) return;
-      if (forReview) onContinue();
-      else notify(granted ? '已同意向 DeepSeek 发送所选内容。' : '已撤回 AI 外发同意。');
-      onClose();
+      dialog.current?.close();
+      onContinue();
     } catch (failure) {
       if (!request.signal.aborted) {
+        if (failure instanceof ApiError && failure.code === 'AI_PROVIDER_CHANGED') setConsent(undefined);
         setError(message(failure));
         setSaving(false);
       }
     }
   }
 
-  return <dialog ref={dialog} onClose={onClose} onCancel={(event) => { if (saving) event.preventDefault(); }}
+  return <dialog ref={dialog} onClose={() => afterOverlayExit(dialog.current, onClose)}
+    onCancel={(event) => { if (saving) event.preventDefault(); }}
     aria-labelledby="ai-consent-title">
-    <h2 id="ai-consent-title">使用 DeepSeek 解释</h2>
+    <h2 id="ai-consent-title">{consent ? `使用 ${aiProviders[consent.provider ?? 'deepseek'].label} 解释` : '使用 AI 解释'}</h2>
     <p>解释词义时会发送所选词或短语和它所在的原句。解析句子时只发送该原句。</p>
-    {consent && !forReview && <p>{consent.granted ? '已同意外发。' : '当前未同意外发。'}
-      撤回后不会发起新的外部请求，本机已有解释仍可查看。</p>}
     {!consent && !error && <p role="status">正在读取同意设置…</p>}
     {error && <p role="alert">{error}</p>}
     <div className="row dialog-actions">
-      <button disabled={saving} onClick={() => dialog.current?.close()}>{forReview ? '取消' : '关闭'}</button>
+      <button disabled={saving} onClick={() => dialog.current?.close()}>取消</button>
       {!consent && error && <button onClick={() => { setError(''); setAttempt((value) => value + 1); }}>重试</button>}
-      {consent && <button className="primary" disabled={saving} onClick={() => void change(forReview || !consent.granted)}>
-        {forReview ? '同意并生成' : consent.granted ? '撤回同意' : '同意外发'}
+      {consent && <button className="primary" disabled={saving} onClick={() => void grant()}>
+        同意并生成
       </button>}
     </div>
   </dialog>;

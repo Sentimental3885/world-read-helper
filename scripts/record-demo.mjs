@@ -5,18 +5,20 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import { waitForLocal } from './wait-for-local.mjs';
+import { aiSettingsPath, createAiSettings } from '../server/ai-settings.mjs';
+import { aiProviders } from '../shared/ai-providers.ts';
 
 const [mode, playwrightModule, chrome, pdf] = process.argv.slice(2);
 assert.ok(['--offline', '--live'].includes(mode) && playwrightModule && chrome && pdf,
   '用法：node scripts/record-demo.mjs --offline|--live <Playwright Core 入口> <Chrome> <演示 PDF>');
 const live = mode === '--live';
-assert.ok(!live || process.env.DEEPSEEK_API_KEY?.trim(), '实时录制需要配置 DEEPSEEK_API_KEY。');
+const config = live ? createAiSettings({ path: aiSettingsPath() }).getConfig() : undefined;
+assert.ok(!live || config?.apiKey, '实时录制需要在设置中启用 AI 接入。');
 const { chromium } = await import(pathToFileURL(resolve(playwrightModule)).href);
 const output = resolve('test-results/demo-' + Date.now());
 await mkdir(output, { recursive: true });
-const database = resolve(output, 'demo.sqlite');
 const service = spawn(process.execPath, ['server/index.mjs'], {
-  env: { ...process.env, PORT: '0', APP_DB_PATH: database, DEEPSEEK_API_KEY: live ? process.env.DEEPSEEK_API_KEY : '' },
+  env: { ...process.env, PORT: '0', APP_DB_PATH: ':memory:' },
   stdio: ['ignore', 'pipe', 'inherit'],
 });
 let browser;
@@ -30,6 +32,15 @@ try {
       if (url) ready(url);
     });
   });
+  if (config) {
+    const { provider, model, apiKey } = config;
+    const response = await fetch(base + '/api/ai/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider, model, apiKey }),
+    });
+    assert.ok(response.ok, '无法初始化本次录制的 AI 接入。');
+  }
   const viewport = { width: 1280, height: 900 };
   browser = await chromium.launch({
     executablePath: chrome, headless: true,
@@ -87,7 +98,7 @@ try {
   }
 
   await page.goto(base);
-  await page.getByRole('heading', { name: '快速开始' }).waitFor();
+  await page.getByRole('link', { name: '阅读指南' }).waitFor();
   assert.equal(await page.locator('.shelf-item').count(), 1);
   await caption('空白书架中只有《快速开始》');
   await page.getByRole('link', { name: '阅读指南' }).click();
@@ -124,7 +135,7 @@ try {
     await contextPanel.locator('.review-parts button').first().waitFor({ timeout: 30000 });
     assert.match(await contextPanel.locator('h3').innerText(), /减少|降低|减排|削减/);
     await contextPanel.locator('.review-parts button').first().click();
-    await caption('DeepSeek 结合原句解释 cut，点击线索查看原文', 3300);
+    await caption(`${aiProviders[config.provider].label} 结合原句解释 cut，点击线索查看原文`, 3300);
     await button('关闭 AI 解释').click();
     await select('sentence');
     await button('解析这个句子').click();
@@ -146,10 +157,10 @@ try {
   const before = await waitForLocal(articleApi, (article) => article.lastPosition > 1, '保存正文阅读位置');
   await page.getByRole('link', { name: '返回书架' }).click();
   await page.getByRole('link', { name: '继续阅读' }).click();
-  const resumed = page.locator('#article-body p[data-position="' + before.lastPosition + '"]');
+  const resumed = page.locator('#article-body [data-position="' + before.lastPosition + '"]');
   await resumed.waitFor();
   await page.waitForFunction((position) => {
-    const element = document.querySelector('#article-body p[data-position="' + position + '"]');
+    const element = document.querySelector('#article-body [data-position="' + position + '"]');
     const top = element?.getBoundingClientRect().top;
     return top !== undefined && top >= -20 && top < 230;
   }, before.lastPosition);
@@ -178,5 +189,4 @@ try {
     service.kill();
     await exited;
   }
-  for (const suffix of ['', '-shm', '-wal']) await rm(database + suffix, { force: true });
 }

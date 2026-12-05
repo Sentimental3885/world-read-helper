@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Editorial Marginalia · 实拍对照</title>
+<link rel="stylesheet" href="concept.css">
+<style>
+  .gallery { width: min(100% - 32px, 1500px); margin: 0 auto; padding: 24px 0 48px; }
+  .gallery-header { border-bottom: 2px solid var(--ink); padding-bottom: 14px; }
+  .gallery h1 { font: 600 clamp(29px,4.7vw,49px)/1.1 var(--serif); margin: 13px 0 7px; }
+  .gallery select { min-height: 34px; margin: 9px 10px 0 4px; padding: 2px 5px; border: 1px solid var(--edge); background: var(--paper); }
+  .gallery section { margin-top: 24px; }
+  .gallery section h2 { font-size: 17px; margin-bottom: 4px; }
+  .gallery section p { color: var(--muted); font-size: 13px; margin-bottom: 7px; }
+  .gallery-row { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,300px),1fr)); gap: 16px; }
+  .gallery figure { min-width: 0; border-top: 1px solid var(--rule); padding-top: 5px; }
+  .gallery figcaption { font-size: 12px; margin-bottom: 6px; }
+  .gallery img { width: 100%; height: auto; border: 1px solid var(--rule); }
+  .gallery img[width="360"] { max-width: 250px; }
+</style>
+<main class="gallery">
+  <header class="gallery-header">
+    <a href="index.html">返回原型</a>
+    <h1>Editorial Marginalia · 实拍对照</h1>
+    <p>书架与阅读器使用相同样文。点击截图查看原图。</p>
+    <label>尺寸<select id="device"><option value="desktop">1440 × 900</option><option value="mobile">360 × 800</option></select></label>
+    <label>主题<select id="theme"><option value="light">浅色含前后对照</option><option value="dark">深色终稿</option></select></label>
+  </header>
+  <div id="gallery"></div>
+</main>
+<script>
+const pairs = [
+  ['书架 · 单篇','同一篇外刊，实际 54% 进度。',['原版书架','before-shelf'],['前期 L1','before-l1'],['精修','after-single-light']],
+  ['阅读 · 开篇','Trace 与精修均从第 1 页开始。',['原 Trace','before-reading'],['精修','after-reading-light']],
+  ['阅读 · 语境释义','同一词和原句。精修图采用真实续读位置。',['原 Trace','before-lookup'],['精修','after-lookup-light']],
+  ['阅读 · 核对原页','第 2 页同一词位。',['原 Trace','before-source'],['精修','after-source-light']],
+  ['书架 · 数据规模','四组样本均使用同一行式布局。',['空书架','after-empty-light'],['多篇','after-multi-light'],['超长书目','after-long-light']],
+  ['阅读 · 操作状态','AI 为静态解析示例。原页沿用出版物原色。',['AI 解析','after-syntax-light'],['整页','after-pdf-light'],['已收藏','after-saved-light']]
+];
+const dark = [
+  ['书架','','多篇','超长标题'],
+  ['阅读','','正常阅读','语境释义'],
+  ['原版溯源','','局部对照','完整原页']
+];
+const darkFiles = [['multi','long'],['reading','lookup'],['source','pdf']];
+const device = document.querySelector('#device');
+const theme = document.querySelector('#theme');
+function display(){
+  const fileDevice=device.value;
+  const isDark=theme.value==='dark';
+  document.documentElement.dataset.theme=theme.value;
+  const [width,height]=fileDevice==='desktop'?[1440,900]:[360,800];
+  const sections=isDark ? dark.map(([title,detail,...labels], i)=>[title,detail,...labels.map((label,j)=>[label,'after-'+darkFiles[i][j]+'-dark'])]) : pairs;
+  document.querySelector('#gallery').innerHTML=sections.map(([title,detail,...files])=>
+    '<section><h2>'+title+'</h2>'+(detail?'<p>'+detail+'</p>':'')+'<div class="gallery-row">'+files.map(([name,file])=>{
+      const src='screenshots/'+file+'-'+fileDevice+'.png';
+      return '<figure><figcaption>'+name+'</figcaption><a href="'+src+'"><img src="'+src+'" alt="'+title+'，'+name+'" width="'+width+'" height="'+height+'" loading="lazy"></a></figure>';
+    }).join('')+'</div></section>').join('');
+}
+device.addEventListener('change',display);
+theme.addEventListener('change',display);
+display();
+</script>
+</html>

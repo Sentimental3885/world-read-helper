@@ -253,3 +253,49 @@ test('服务端强制校验外发同意和版本，撤回后保留本机缓存',
   assert.equal((await explain(input)).cached, true);
   assert.equal(requests, 1);
 });
+
+test('AI 切换厂商后使用对应密钥和授权，并分别缓存解释', async (t) => {
+  const store = createStore({ path: ':memory:', dictionaryPath });
+  t.after(() => store.close());
+  const sentence = 'They cut costs.';
+  const { id } = store.saveArticle({ title: 'Providers', paragraphs: [{ text: sentence }] });
+  const input = { articleId: id, position: 0, start: 5, end: 8, mode: 'context' };
+  const approved = { version: aiConsentVersion, granted: true };
+  const expected = {
+    deepseek: ['https://api.deepseek.com/chat/completions', 'Bearer deepseek-key'],
+    openai: ['https://api.openai.com/v1/chat/completions', 'Bearer openai-key'],
+    gemini: ['https://generativelanguage.googleapis.com/v1beta/models/same-model:generateContent', 'gemini-key'],
+  };
+  let provider = 'deepseek';
+  let requests = 0;
+  const explain = createAi({
+    store,
+    getConfig: () => ({ provider, model: 'same-model', apiKey: `${provider}-key` }),
+    fetcher: async (url, { headers, body }) => {
+      requests++;
+      const payload = JSON.parse(body);
+      const requestText = provider === 'gemini' ? payload.contents[0].parts[0].text : payload.messages[1].content;
+      assert.deepEqual([url, headers.Authorization ?? headers['x-goog-api-key']], expected[provider]);
+      assert.equal(JSON.parse(requestText).sentence, sentence);
+      const content = JSON.stringify({
+        meaning: '削减', usage: '动词',
+        parts: [{ quote: 'cut', occurrence: 1, label: '动词', explanation: '削减成本' }],
+      });
+      return Response.json(provider === 'gemini'
+        ? { candidates: [{ content: { parts: [{ text: content }] } }] }
+        : { choices: [{ message: { content } }] });
+    },
+  });
+  store.saveAiConsent(approved);
+  assert.equal((await explain(input)).cached, false);
+  for (provider of ['openai', 'gemini']) {
+    await assert.rejects(explain(input), { code: 'AI_CONSENT_REQUIRED' });
+    store.saveAiConsent(approved, provider);
+    assert.equal((await explain(input)).cached, false);
+    store.saveAiConsent({ ...approved, granted: false }, provider);
+    assert.equal((await explain(input)).cached, true);
+  }
+  provider = 'deepseek';
+  assert.equal((await explain(input)).cached, true);
+  assert.equal(requests, 3);
+});

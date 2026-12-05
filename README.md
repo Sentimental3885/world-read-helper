@@ -14,12 +14,9 @@
 
 打开 [外刊学习助手](http://127.0.0.1:4173)。进程只监听 127.0.0.1，学习数据库默认位于 data/learning.sqlite。
 
-如果需要运行 AI 解释，将 [.env.example](./.env.example) 复制为 .env，填入自己的 DEEPSEEK_API_KEY 后重启服务。默认模型为 deepseek-flash，可通过 DEEPSEEK_MODEL 修改，打卡时区通过 APP_TIMEZONE 修改。首次需要向 DeepSeek 发送内容时会提示确认；可在阅读器「Aa 排版 → 管理 AI 同意」中撤回。撤回后仍可查看本机已有解释。原 PDF、整篇文章和学习记录保存在本机。
+在「设置 → AI 接入」选择 DeepSeek、OpenAI 或 Google Gemini，填写模型名称和 API 密钥。可保存多套配置，通过「当前接入」切换，并手动测试连接。密钥保存在当前用户的本机配置目录。此前保存在应用内的 DeepSeek 配置会自动带入。此前仅写在 .env 或环境变量中的 AI 配置，需要在设置中录入一次。
 
-已存在的同名环境变量优先于 .env。若当前 PowerShell 会话继承了旧密钥，可清除该会话的变量后启动，让服务读取项目根目录的 .env。
-
-    Remove-Item Env:DEEPSEEK_API_KEY -ErrorAction SilentlyContinue
-    npm start
+「文章内容发送权限」按厂商单独管理。关闭权限后仍可查看本机已有解释。原 PDF、整篇文章和学习记录保存在本机。打卡时区通过 [.env.example](./.env.example) 中的 APP_TIMEZONE 修改。
 
 ## 使用
 

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Editorial Marginalia · 前后对照</title>
+<link rel="stylesheet" href="creative.css">
+<style>
+  .gallery { width: min(100% - 32px, 1540px); margin: 0 auto; padding-block: 25px 55px; }
+  .gallery > header { padding-bottom: 15px; border-bottom: 2px solid var(--green); }
+  .gallery h1 { font: 600 clamp(32px,5vw,59px)/1 var(--serif); margin: 13px 0; }
+  .gallery section { margin-top: 27px; }
+  .gallery section h2 { font: 400 25px/1.2 var(--serif); margin-bottom: 4px; }
+  .gallery section p { font-size: 13px; color: var(--muted); margin-bottom: 9px; }
+  .gallery-row { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 16px; align-items: start; }
+  .gallery-row figure { border-top: 1px solid var(--line-dark); min-width: 0; }
+  .gallery-row figcaption { padding-block: 6px; font-size: 13px; font-weight: 600; }
+  .gallery img { width: 100%; height: auto; border: 1px solid var(--line); }
+  .gallery img[width="360"] { max-width: 250px; }
+  #gallery-size { margin-top: 12px; border: 1px solid var(--line-dark); padding: 5px; }
+  @media(max-width: 690px) { .gallery-row { grid-template-columns: 1fr; } }
+</style>
+<main class="gallery">
+  <header><a href="index.html">返回可操作原型</a><h1>Editorial Marginalia · 前后对照</h1>
+  <p>同尺寸浏览器实拍。点击任一截图查看原图。</p>
+  <label>截图尺寸 <select id="gallery-size"><option value="desktop">桌面 1440 × 900</option><option value="mobile">移动 360 × 800</option></select></label></header>
+  <div id="gallery-rows"></div>
+</main>
+<script>
+  const groups = [
+    ['书架 · 单篇同内容对照','使用同一篇主读外刊，比较标题、原刊插图与批注所占的空间。','before-cover-read','press-library-single','trace-library-single'],
+    ['书架 · 多篇导入','两条真实节选进入目录。主封面只占一个位置。',null,'press-library-start','trace-library-start'],
+    ['阅读器 · 开篇','同一参赛样文的第 1 页。','before-marginal-read','press-reader-start','trace-reader-start'],
+    ['阅读器 · 划词','同一原句、同一个词。','before-marginal-lookup','press-reader-lookup','trace-reader-lookup'],
+    ['阅读器 · 完整原页','同一 PDF 第 2 页。','before-marginal-original','press-reader-pdf','trace-reader-pdf'],
+    ['阅读器 · 局部定位','新原型在当页语境里呈现真实原版裁切和对应词。',null,'press-reader-source','trace-reader-source'],
+    ['阅读器 · 收藏','词、原句与页码一起进入当前预览的生词本。',null,'press-reader-saved','trace-reader-saved'],
+    ['没有插图的书架','A 用书目信息承接标题，B 始终使用学习内容。',null,'press-library-no-art','trace-library-start']
+  ];
+  const select=document.querySelector('#gallery-size');
+  function fill(){
+    const device=select.value;
+    const [w,h]=device==='desktop'?[1440,900]:[360,800];
+    document.querySelector('#gallery-rows').innerHTML=groups.map(([title,detail,...files])=>
+      '<section><h2>'+title+'</h2><p>'+detail+'</p><div class="gallery-row">'+files.map((file,i)=>{
+        if(!file)return '';
+        const label=['Baseline','A · 通栏刊页','B · 引文坐标'][i];
+        const path='screenshots/'+file+'-'+device+'.png';
+        return '<figure><figcaption>'+label+'</figcaption><a href="'+path+'"><img width="'+w+'" height="'+h+'" loading="lazy" alt="'+title+'，'+label+'" src="'+path+'"></a></figure>';
+      }).join('')+'</div></section>').join('');
+  }
+  select.addEventListener('change',fill);
+  fill();
+</script>
+</html>

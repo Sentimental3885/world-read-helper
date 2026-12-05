@@ -5,6 +5,7 @@ import { InputError, response as contract } from '../shared/contracts.ts';
 import { AppError } from './errors.mjs';
 import { createStore } from './store.mjs';
 import { createAi } from './ai.mjs';
+import { aiSettingsPath, createAiSettings } from './ai-settings.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const port = Number(process.env.PORT ?? 4173);
@@ -13,8 +14,8 @@ const store = createStore({
   dictionaryPath: resolve(root, 'assets/dictionary.sqlite'),
   timezone: process.env.APP_TIMEZONE || 'Asia/Shanghai',
 });
-const apiKey = process.env.DEEPSEEK_API_KEY?.trim();
-const explain = createAi({ store, apiKey, model: process.env.DEEPSEEK_MODEL?.trim() || undefined });
+const aiSettings = createAiSettings({ path: aiSettingsPath() });
+const explain = createAi({ store, getConfig: aiSettings.getConfig });
 const app = express();
 app.disable('x-powered-by');
 app.use((req, res, next) => {
@@ -35,7 +36,7 @@ function sendJson(res, matches, result, status = 200) {
   return res.status(status).json(result);
 }
 
-app.get('/api/status', (_req, res) => res.json({ today: store.today(), aiConfigured: Boolean(apiKey) }));
+app.get('/api/status', (_req, res) => res.json({ today: store.today(), aiConfigured: Boolean(aiSettings.getConfig().apiKey) }));
 app.get('/api/articles', (_req, res) => sendJson(res, contract.articleList, store.listArticles()));
 app.post('/api/articles', (req, res) => {
   const result = store.saveArticle(req.body);
@@ -67,8 +68,22 @@ app.delete('/api/words/:term', (req, res) => {
   res.sendStatus(204);
 });
 app.get('/api/calendar', (req, res) => res.json(store.calendar(req.query.month)));
-app.get('/api/ai/consent', (_req, res) => sendJson(res, contract.aiConsent, store.aiConsent()));
-app.put('/api/ai/consent', (req, res) => sendJson(res, contract.aiConsent, store.saveAiConsent(req.body)));
+app.get('/api/ai/settings', (_req, res) => res.json(aiSettings.status()));
+app.put('/api/ai/settings', (req, res) => res.json(aiSettings.save(req.body)));
+app.put('/api/ai/settings/active', (req, res) => res.json(aiSettings.activate(req.body?.id)));
+app.delete('/api/ai/settings/profiles/:id', (req, res) => res.json(aiSettings.remove(req.params.id)));
+app.post('/api/ai/settings/test', async (req, res) => res.json(await aiSettings.test(req.body?.id)));
+app.get('/api/ai/consent', (_req, res) => {
+  const { provider } = aiSettings.getConfig();
+  sendJson(res, contract.aiConsent, { ...store.aiConsent(provider), provider });
+});
+app.put('/api/ai/consent', (req, res) => {
+  const { provider } = aiSettings.getConfig();
+  if (req.body?.provider !== undefined ? req.body.provider !== provider : provider !== 'deepseek') {
+    throw new AppError(409, '当前 AI 厂商已切换，请重新读取授权状态。', 'AI_PROVIDER_CHANGED');
+  }
+  sendJson(res, contract.aiConsent, { ...store.saveAiConsent(req.body, provider), provider });
+});
 app.post('/api/ai', async (req, res) => sendJson(res, contract.explanation, await explain(req.body)));
 app.use('/api', (_req, _res, next) => next(new AppError(404, '接口不存在。', 'NOT_FOUND')));
 app.use(express.static(resolve(root, 'dist')));
