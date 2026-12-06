@@ -1,5 +1,5 @@
 import { captionLimit, type PageRect } from '../shared/contracts.ts';
-import { captionLead, type PageDraft, type TextBlock } from './pdf-layout.ts';
+import { captionLead, type PageDraft, type PageLayout, type TextBlock } from './pdf-layout.ts';
 import type { PhotoBox } from './pdf-photos.ts';
 
 export type FigureSuggestion = {
@@ -15,6 +15,31 @@ const height = (rect: PageRect) => rect.bottom - rect.top;
 const overlap = (a: PageRect, b: PageRect) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
 const creditOnly = /^(?:photo(?:graph)?(?:\s+credit)?\s+(?:by|courtesy of)|(?:image\s+)?credit[:\s]|©)/i;
 const figureNumber = /^(?:fig(?:ure)?\.?)\s+(\d+[a-z]?|[ivx]+)\b/i;
+
+export function groupLeadingDiagram(layout: PageLayout, photos: PhotoBox[]) {
+  if (!photos.length) return photos;
+  const caption = layout.pieces.filter(({ str, x, y, width }) => figureNumber.test(str.trim()) &&
+    x < layout.width * 0.24 && width > layout.width * 0.52 && y < layout.height * 0.42)
+    .sort((a, b) => a.y - b.y)[0];
+  if (!caption) return photos;
+  const labels = layout.pieces.filter(({ y }) => y < caption.y - caption.height * 1.3);
+  if (labels.length < 8 || labels.some(({ str }) => str.trim().split(/\s+/).length > 9)) return photos;
+  const parts = photos.filter(({ rect }) => rect.bottom < (caption.y - caption.height * 1.5) / layout.height &&
+    rect.left >= caption.x / layout.width - 0.02 &&
+    rect.right <= (caption.x + caption.width) / layout.width + 0.02);
+  if (parts.length < 2) return photos;
+  const top = Math.min(...labels.map(({ y, height }) => (y - height * 1.7) / layout.height),
+    ...parts.map(({ rect }) => rect.top));
+  const bottom = Math.max(...labels.map(({ y }) => (y + caption.height * 0.65) / layout.height),
+    ...parts.map(({ rect }) => rect.bottom));
+  const rect = { left: Math.max(0, caption.x / layout.width - 0.006),
+    right: Math.min(1, (caption.x + caption.width) / layout.width + 0.006), top: Math.max(0, top), bottom };
+  // Diagram labels belong to the image crop, together with the partial bitmaps.
+  const diagramLabels = new Set(labels.filter(({ x, width }) => x / layout.width >= rect.left &&
+    (x + width) / layout.width <= rect.right));
+  layout.pieces = layout.pieces.filter((piece) => !diagramLabels.has(piece));
+  return [{ rect }, ...photos.filter((photo) => !parts.includes(photo))];
+}
 
 function captionInSidebar(rect: PageRect, marker: TextBlock, indexed: { block: TextBlock; index: number }[]) {
   const lead = figureNumber.exec(marker.text);

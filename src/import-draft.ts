@@ -1,5 +1,7 @@
-import type { ArticleFigure, PageRect, Paragraph } from '../shared/contracts.ts';
+import { formulaPlaceholder, type ArticleFigure, type PageRect, type Paragraph, type ParagraphFormula } from '../shared/contracts.ts';
 import type { FigureSuggestion } from './pdf-figure-layout.ts';
+import { draftFormulaPattern, type FormulaSuggestion } from './pdf-formulas.ts';
+import type { LayoutChoice } from './pdf-layout.ts';
 import type { ExtractedPage, OcrResult } from './pdf';
 
 export type DraftParagraph = { id: string; text: string };
@@ -8,8 +10,10 @@ export type DraftFigure = {
   id: string; rect: PageRect; included: boolean; anchor: FigureAnchor; caption: string;
   sourceCaption?: DraftParagraph; sourceMarker?: DraftParagraph; moveCaption: boolean; note?: string;
 };
-export type DraftPage = Omit<ExtractedPage, 'blocks' | 'figures'> & {
-  paragraphs: DraftParagraph[]; figures: DraftFigure[]; figuresEdited?: boolean;
+export type DraftFormula = FormulaSuggestion & { latex?: string };
+export type DraftPage = Omit<ExtractedPage, 'blocks' | 'figures' | 'formulas'> & {
+  id: string; paragraphs: DraftParagraph[]; figures: DraftFigure[]; figuresEdited?: boolean;
+  formulas: DraftFormula[]; formulasEdited?: boolean; layoutChoice?: LayoutChoice;
   checked: boolean; joinPrevious?: boolean; edited?: boolean; ocrCandidate?: OcrResult; ocrFailed?: boolean;
 };
 
@@ -23,7 +27,8 @@ function newParagraph(text: string): DraftParagraph {
 }
 
 function figureFrom({ rect, anchor, caption, captionMarker, note }: FigureSuggestion, paragraphs: DraftParagraph[]): DraftFigure {
-  const sourceCaption = caption === undefined ? undefined : paragraphs[caption];
+  const candidate = caption === undefined ? undefined : paragraphs[caption];
+  const sourceCaption = candidate && !/⟦公式\d+⟧/.test(candidate.text) ? candidate : undefined;
   return {
     id: crypto.randomUUID(), rect, included: !note,
     anchor: anchor ? { paragraphId: paragraphs[anchor.index].id, side: anchor.side } : 'page-start',
@@ -33,14 +38,15 @@ function figureFrom({ rect, anchor, caption, captionMarker, note }: FigureSugges
 }
 
 export function makeDraft(extracted: ExtractedPage, previous?: DraftPage): DraftPage {
-  const { blocks, figures, ...metadata } = extracted;
+  const { blocks, figures, formulas = [], ...metadata } = extracted;
   if (previous) {
     if (previous.figuresEdited || previous.text !== extracted.text) return previous;
     return { ...previous, figures: figures.map((figure) => figureFrom(figure, previous.paragraphs)),
       photoNote: metadata.photoNote };
   }
   const paragraphs = blocks.map(({ text }) => newParagraph(text));
-  return { ...metadata, paragraphs, figures: figures.map((figure) => figureFrom(figure, paragraphs)), checked: metadata.flag === 'scan' };
+  return { ...metadata, id: crypto.randomUUID(), paragraphs, formulas,
+    figures: figures.map((figure) => figureFrom(figure, paragraphs)), checked: metadata.flag === 'scan' };
 }
 
 export function manualFigure(rect: PageRect, paragraphs: DraftParagraph[]): DraftFigure {
@@ -124,6 +130,7 @@ export function joinsPrevious(draft: DraftPage, previous?: DraftPage) {
   const tail = bodyParts(previous, captionsToMove(previous)).at(-1)?.text;
   const head = bodyParts(draft, captionsToMove(draft))[0]?.text;
   if (!tail || !head) return false;
+  if ([tail, head].some((text) => /^⟦公式\d+⟧$/.test(text))) return false;
   if (draft.joinPrevious !== undefined) return draft.joinPrevious;
   return previous.flag === 'ok' && draft.flag === 'ok' && /[a-zA-Z,)—]$/.test(tail) && /^[a-z]/.test(head);
 }
@@ -133,6 +140,7 @@ export function assemblePdf(drafts: Record<number, DraftPage>, first: number, la
   const figures: ArticleFigure[] = [];
   let movedCaptions = 0;
   let missingAnchorPage: number | undefined;
+  let invalidFormulaPage: number | undefined;
   let emptyPages = 0;
   for (let page = first; page <= last; page++) {
     const draft = drafts[page];
@@ -140,18 +148,38 @@ export function assemblePdf(drafts: Record<number, DraftPage>, first: number, la
     const moved = captionsToMove(draft);
     movedCaptions += moved.size;
     const parts = bodyParts(draft, moved);
+    const formulas = new Map(draft.formulas.map((formula) => [formula.token, formula]));
+    const used = new Set<string>();
     if (!parts.length) emptyPages++;
     const slots = new Map<string, { before: number; after: number }>();
     const pageStart = paragraphs.length;
     for (const [index, part] of parts.entries()) {
+      const crops: ParagraphFormula[] = [];
+      let shift = 0;
+      const text = part.text.replace(draftFormulaPattern, (token: string, offset: number) => {
+        const formula = formulas.get(token);
+        if (!formula || used.has(token)) {
+          invalidFormulaPage ??= page;
+          return token;
+        }
+        used.add(token);
+        const { rect, display, heightInEm, latex } = formula;
+        crops.push({ page, rect, display, offset: offset - shift, aspectRatio: cropRatio(rect, draft.pageRatio ?? 0.75),
+          ...(heightInEm ? { heightInEm } : {}),
+          ...(latex?.trim() ? { latex: latex.trim() } : {}) });
+        shift += token.length - formulaPlaceholder.length;
+        return formulaPlaceholder;
+      });
       const previous = paragraphs.at(-1);
       if (index === 0 && previous?.lastPage === page - 1 && joinsPrevious(draft, drafts[page - 1])) {
-        previous.pageStarts.push(previous.text.length + 1);
-        previous.text += ' ' + part.text;
+        const start = previous.text.length + 1;
+        previous.pageStarts.push(start);
+        previous.text += ' ' + text;
+        if (crops.length) (previous.formulas ??= []).push(...crops.map((crop) => ({ ...crop, offset: crop.offset + start })));
         previous.lastPage = page;
         slots.set(part.id, { before: paragraphs.length, after: paragraphs.length });
       } else {
-        paragraphs.push(paragraph(part.text, page));
+        paragraphs.push({ ...paragraph(text, page), ...(crops.length ? { formulas: crops } : {}) });
         slots.set(part.id, { before: paragraphs.length - 1, after: paragraphs.length });
       }
     }
@@ -169,5 +197,5 @@ export function assemblePdf(drafts: Record<number, DraftPage>, first: number, la
         ...(draft.pageRatio ? { aspectRatio: cropRatio(figure.rect, draft.pageRatio) } : {}) });
     }
   }
-  return { paragraphs, figures, movedCaptions, missingAnchorPage, emptyPages };
+  return { paragraphs, figures, movedCaptions, missingAnchorPage, invalidFormulaPage, emptyPages };
 }

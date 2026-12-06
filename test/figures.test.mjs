@@ -117,7 +117,7 @@ test('v3 学习库保留旧文章；插图字段校验、重启后顺序和去�
   old.savePosition(legacy, 0);
   old.close();
   const sqlite = new DatabaseSync(path);
-  sqlite.exec('DROP TABLE article_figures; PRAGMA user_version = 3;');
+  sqlite.exec('DROP TABLE article_figures; ALTER TABLE paragraphs DROP COLUMN formulas; PRAGMA user_version = 3;');
   sqlite.close();
 
   let store = createStore(options);

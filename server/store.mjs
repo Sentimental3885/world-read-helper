@@ -29,7 +29,7 @@ export function createStore({ path, dictionaryPath, timezone = 'Asia/Shanghai' }
   `);
   try {
     const version = db.prepare('PRAGMA user_version').get().user_version;
-    if (version > 4) throw new Error('学习库由更高版本的应用创建，请使用兼容的版本。');
+    if (version > 5) throw new Error('学习库由更高版本的应用创建，请使用兼容的版本。');
     if (version === 0) db.exec(`
     CREATE TABLE IF NOT EXISTS pdfs (
       hash TEXT PRIMARY KEY, bytes BLOB NOT NULL, total INTEGER NOT NULL
@@ -96,6 +96,7 @@ export function createStore({ path, dictionaryPath, timezone = 'Asia/Shanghai' }
     );
     PRAGMA user_version = 4;
     `);
+    if (version < 5) db.exec("ALTER TABLE paragraphs ADD COLUMN formulas TEXT; PRAGMA user_version = 5;");
     db.exec(`
     CREATE INDEX IF NOT EXISTS occurrences_by_article_position ON occurrences(article_id, position);
     INSERT OR IGNORE INTO articles (id, title, source, kind, created_at)
@@ -119,7 +120,7 @@ export function createStore({ path, dictionaryPath, timezone = 'Asia/Shanghai' }
     LEFT JOIN pdfs p ON p.hash = a.pdf_hash`;
   const one = db.prepare(`${summaries} WHERE a.id = ?`);
   const all = db.prepare(`${summaries} ORDER BY a.kind = 'guide', a.created_at DESC, a.rowid DESC`);
-  const readParagraphs = db.prepare(`SELECT text, first_page AS firstPage, last_page AS lastPage, page_starts AS pageStarts
+  const readParagraphs = db.prepare(`SELECT text, first_page AS firstPage, last_page AS lastPage, page_starts AS pageStarts, formulas
     FROM paragraphs WHERE article_id = ? ORDER BY position`);
   const readParagraph = db.prepare(`SELECT text, first_page AS firstPage, last_page AS lastPage, page_starts AS pageStarts
     FROM paragraphs WHERE article_id = ? AND position = ?`);
@@ -169,7 +170,8 @@ export function createStore({ path, dictionaryPath, timezone = 'Asia/Shanghai' }
 
   function article(id) {
     const metadata = summary(one.get(id));
-    const paragraphs = readParagraphs.all(id).map((p) => ({ ...p, pageStarts: JSON.parse(p.pageStarts) }));
+    const paragraphs = readParagraphs.all(id).map(({ formulas, pageStarts, ...p }) =>
+      ({ ...p, pageStarts: JSON.parse(pageStarts), ...(formulas ? { formulas: JSON.parse(formulas) } : {}) }));
     const figures = readFigures.all(id).map(({ rect, aspectRatio, ...figure }) =>
       ({ ...figure, rect: JSON.parse(rect), ...(aspectRatio === null ? {} : { aspectRatio }) }));
     const savedSelections = occurrencesByArticle.all(id, 0, paragraphs.length - 1)
@@ -197,9 +199,9 @@ export function createStore({ path, dictionaryPath, timezone = 'Asia/Shanghai' }
       db.prepare('INSERT INTO articles VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(id, title.trim(), source.trim(), pdf ? 'pdf' : 'text', JSON.stringify(difficulty), now(),
           digest ?? null, pdf?.first ?? null, pdf?.last ?? null, pdf ? null : requestId ?? null);
-      const insert = db.prepare('INSERT INTO paragraphs VALUES (?, ?, ?, ?, ?, ?)');
+      const insert = db.prepare('INSERT INTO paragraphs (article_id, position, text, first_page, last_page, page_starts, formulas) VALUES (?, ?, ?, ?, ?, ?, ?)');
       paragraphs.forEach((p, position) => insert.run(id, position, p.text.trim(), pdf ? p.firstPage : null,
-        pdf ? p.lastPage : null, JSON.stringify(pdf ? p.pageStarts ?? [] : [])));
+        pdf ? p.lastPage : null, JSON.stringify(pdf ? p.pageStarts ?? [] : []), p.formulas?.length ? JSON.stringify(p.formulas) : null));
       if (figures.length) {
         const insertFigure = db.prepare('INSERT INTO article_figures VALUES (?, ?, ?, ?, ?, ?, ?)');
         figures.forEach(({ page, slot, rect, caption, aspectRatio }, ordinal) =>

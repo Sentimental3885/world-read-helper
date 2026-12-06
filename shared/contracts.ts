@@ -11,8 +11,13 @@ export type Summary = {
   firstPage: number | null; lastPage: number | null; totalPages: number | null;
   lastPosition: number | null; farthestPosition: number | null; completedOn: string | null; progress: number;
 };
-export type Paragraph = { text: string; firstPage: number | null; lastPage: number | null; pageStarts: number[] };
+export type Paragraph = { text: string; firstPage: number | null; lastPage: number | null; pageStarts: number[];
+  formulas?: ParagraphFormula[] };
 export type PageRect = { left: number; top: number; right: number; bottom: number };
+export type ParagraphFormula = { page: number; offset: number; rect: PageRect; display: boolean; aspectRatio: number;
+  heightInEm?: number; latex?: string };
+export const formulaPlaceholder = '\uFFFC';
+export const latexLimit = 2000;
 // A slot counts the paragraphs preceding a figure; zero means before the first paragraph.
 export type ArticleFigure = { page: number; rect: PageRect; slot: number; caption: string; aspectRatio?: number };
 export type Article = Summary & { paragraphs: Paragraph[]; figures: ArticleFigure[]; savedSelections?: SavedSelection[] };
@@ -85,6 +90,25 @@ function validFigures(value: unknown, first: number | null, last: number | null,
     figure.slot >= 0 && figure.slot <= count);
 }
 
+function validFormulas(paragraph: ArticleDraft['paragraphs'][number]) {
+  const { formulas, text, firstPage, lastPage, pageStarts = [] } = paragraph;
+  if (formulas === undefined) return true;
+  if (!Array.isArray(formulas) || formulas.length > 400 || !isInteger(firstPage) || !isInteger(lastPage) ||
+    text !== text.trim() || !Array.isArray(pageStarts)) return false;
+  let previous = -1;
+  return formulas.every((formula) => {
+    if (!isRecord(formula) || !isInteger(formula.offset) || formula.offset <= previous ||
+      text[formula.offset] !== formulaPlaceholder || !isInteger(formula.page) || !isPageRect(formula.rect) ||
+      typeof formula.display !== 'boolean' || typeof formula.aspectRatio !== 'number' || formula.aspectRatio <= 0 ||
+      !Number.isFinite(formula.aspectRatio) ||
+      (formula.heightInEm !== undefined && (typeof formula.heightInEm !== 'number' ||
+        formula.heightInEm <= 0 || !Number.isFinite(formula.heightInEm))) ||
+      (formula.latex !== undefined && (!isString(formula.latex) || !formula.latex.trim() || formula.latex.length > latexLimit))) return false;
+    previous = formula.offset;
+    return formula.page === firstPage + pageStarts.filter((start) => start <= formula.offset).length && formula.page <= lastPage;
+  });
+}
+
 export function validateArticleDraft(input: unknown): asserts input is ArticleDraft {
   const { title, source = '', paragraphs, figures = [], pdf, requestId } = (input ?? {}) as Partial<ArticleDraft>;
   ensureInput(typeof title === 'string' && title.trim().length > 0 && title.trim().length <= 120, '请输入 1 至 120 字的文章标题。');
@@ -95,6 +119,7 @@ export function validateArticleDraft(input: unknown): asserts input is ArticleDr
   ensureInput(requestId === undefined || (typeof requestId === 'string' && /^[a-z\d-]{16,80}$/i.test(requestId)), '保存标识无效。');
   if (pdf === undefined) {
     ensureInput(validFigures(figures, null, null, paragraphs.length), '只有 PDF 文章可以保存原页插图。');
+    ensureInput(paragraphs.every(({ formulas }) => formulas === undefined), '只有 PDF 文章可以保存原页公式。');
     return;
   }
   ensureInput(pdf && [pdf.total, pdf.first, pdf.last].every(isInteger) &&
@@ -112,6 +137,7 @@ export function validateArticleDraft(input: unknown): asserts input is ArticleDr
         p.pageStarts.every((offset, index, starts) => isInteger(offset) && offset > (starts[index - 1] ?? 0) &&
           offset < p.text.length), '跨页段落的正文位置无效。');
     }
+    ensureInput(validFormulas(p), '公式的原页、裁剪范围或正文位置无效。');
     previousEnd = p.lastPage;
   }
 }
@@ -156,7 +182,8 @@ function isSummary(value: unknown): value is Summary {
 
 function isParagraph(value: unknown): value is Paragraph {
   return isRecord(value) && isString(value.text) && isNullableInteger(value.firstPage) &&
-    isNullableInteger(value.lastPage) && Array.isArray(value.pageStarts) && value.pageStarts.every(isInteger);
+    isNullableInteger(value.lastPage) && Array.isArray(value.pageStarts) && value.pageStarts.every(isInteger) &&
+    validFormulas(value as Paragraph);
 }
 
 function isExplanation(value: unknown): value is Explanation {

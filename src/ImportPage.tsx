@@ -3,7 +3,11 @@ import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist';
 import { figureLimit, pdfLimit, pdfPageLimit, type PageRect } from '../shared/contracts';
 import { articleApi, articleUrl, message } from './api';
 import { FigureOverlay, ImportFigures } from './ImportFigures';
-import { assemblePdf, editDraftText, joinsPrevious, makeDraft, manualFigure, pastedParagraphs, type DraftPage } from './import-draft';
+import { ImportFormulas } from './ImportFormulas';
+import { assemblePdf, editDraftText, joinsPrevious, makeDraft, manualFigure, pastedParagraphs,
+  type DraftFormula, type DraftPage } from './import-draft';
+import { formulaToken } from './pdf-formulas';
+import type { LayoutChoice } from './pdf-layout';
 import { PdfView } from './PdfView';
 import { useSlidingIndicator } from './motion';
 import type { OcrResult } from './pdf';
@@ -47,6 +51,9 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
   const [tab, setTab] = useState<EditorView>('original');
   const [drawing, setDrawing] = useState<string>();
   const [focusedFigure, setFocusedFigure] = useState<string>();
+  const [layoutChoice, setLayoutChoice] = useState<LayoutChoice>();
+  const [layoutPreview, setLayoutPreview] = useState<DraftPage>();
+  const [formulaNotice, setFormulaNotice] = useState('');
   const [busy, setBusy] = useState<Work>();
   const [activity, setActivity] = useState('');
   const [progress, setProgress] = useState<{ value: number; max: number; label: string }>();
@@ -62,10 +69,13 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
   const editor = useRef<HTMLTextAreaElement>(null);
   const originalPanel = useRef<HTMLDivElement>(null);
   const drawTrigger = useRef<HTMLElement | null>(null);
+  const formulaSelection = useRef<{ start: number; end: number } | undefined>(undefined);
   const restoreFocus = useRef<Work | 'editor' | undefined>(undefined);
   const requestId = useRef(crypto.randomUUID());
   const mounted = useRef(true);
   const current = drafts[page];
+  const layoutMode = layoutChoice ?? current?.layoutChoice ?? { mode: 'auto' };
+  const gutter = layoutMode.mode === 'double' ? layoutMode.gutter ?? current?.gutter ?? 0.5 : undefined;
   const activePages = Object.keys(drafts).map(Number).filter((number) => number >= range.first && number <= range.last);
   const selectedOcrPages = activePages.filter((number) => drafts[number].checked);
 
@@ -137,6 +147,7 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
       setDrafts({});
       setDrawing(undefined);
       setFocusedFigure(undefined);
+      resetPageTools();
       setRange({ first: 0, last: 0 });
       setTab('original');
       setFeedback({ open: { text: 'PDF 已就绪。', error: false } });
@@ -179,7 +190,7 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
         const max = last - first + 1;
         setActivity('正在提取第 ' + number + ' 页，共 ' + max + ' 页。');
         setProgress({ value: number - first, max, label: '已完成提取的页数' });
-      }, controller.signal);
+      }, controller.signal, Object.fromEntries(Object.entries(drafts).map(([number, draft]) => [number, draft.layoutChoice])));
       controller.signal.throwIfAborted();
       setDrafts((previous) => ({
         ...previous,
@@ -189,6 +200,7 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
       setPage(first);
       setTab('text');
       setFocusedFigure(undefined);
+      resetPageTools();
       restoreFocus.current = withKeyboard ? 'editor' : 'extract';
       report('extract', '提取完成，可以逐页校对。');
     } catch (error) {
@@ -209,13 +221,67 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
     setDrafts((previous) => ({ ...previous, [number]: { ...previous[number], ...values } }));
   }
 
+  function resetPageTools() {
+    setLayoutChoice(undefined);
+    setLayoutPreview(undefined);
+    setFormulaNotice('');
+    formulaSelection.current = undefined;
+  }
+
   function goToPage(number: number) {
     setDrawing(undefined);
     setFocusedFigure(undefined);
+    resetPageTools();
     setPage(number);
   }
 
+  function changeLayout(choice: LayoutChoice) {
+    setLayoutChoice(choice);
+    setLayoutPreview(undefined);
+  }
+
+  async function previewLayout() {
+    if (!pdf || !current || busy) return;
+    const choice: LayoutChoice = layoutMode.mode === 'double' ? { mode: 'double', gutter } : layoutMode;
+    const controller = new AbortController();
+    operation.current = controller;
+    setBusy('extract');
+    setProgress(undefined);
+    setLayoutPreview(undefined);
+    setActivity(`正在重新提取第 ${page} 页…`);
+    try {
+      const { extractPages } = await import('./pdf');
+      const [result] = await extractPages(pdf.document, page, page, () => {}, controller.signal, { [page]: choice });
+      controller.signal.throwIfAborted();
+      if (!result.text) throw new Error('没有得到重排正文，可继续编辑校对稿或尝试 OCR。');
+      setLayoutPreview({ ...makeDraft(result), layoutChoice: choice, checked: current.checked });
+      report('extract', `第 ${page} 页重排预览已就绪。`);
+    } catch (error) {
+      if (mounted.current && operation.current === controller) report('extract',
+        controller.signal.aborted ? '重排已取消。' : message(error), !controller.signal.aborted);
+    } finally {
+      if (mounted.current && operation.current === controller) {
+        operation.current = undefined;
+        setBusy(undefined);
+        setActivity('');
+      }
+    }
+  }
+
   function startDrawing(target: string, trigger: HTMLButtonElement) {
+    setFormulaNotice('');
+    if (target === 'new-formula') {
+      const start = editor.current?.selectionStart ?? 0;
+      const end = editor.current?.selectionEnd ?? 0;
+      const selected = current?.text.slice(start, end);
+      if (selected === undefined || /\n\s*\n|⟦|⟧/.test(selected) ||
+        (start === end && /⟦[^⟧]*$/.test(current?.text.slice(0, start) ?? ''))) {
+        setFormulaNotice('请把光标放在正文中的插入位置，或选中同一段中的公式文字。');
+        editor.current?.focus();
+        return;
+      }
+      formulaSelection.current = { start, end };
+    }
     drawTrigger.current = trigger;
     setDrawing(target);
     setTab('original');
@@ -230,6 +296,7 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
     setDrawing(undefined);
     const trigger = drawTrigger.current;
     drawTrigger.current = null;
+    formulaSelection.current = undefined;
     if (trigger?.closest('.text-preview')) setTab('text');
     requestAnimationFrame(() => {
       if (!drawTrigger.current) trigger?.focus({ preventScroll: true });
@@ -249,10 +316,48 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
 
   function saveBox(rect: PageRect) {
     if (!current || !drawing || busy) return;
+    if (drawing === 'new-formula' || drawing.startsWith('⟦公式')) {
+      const selection = formulaSelection.current;
+      let token = drawing;
+      if (drawing === 'new-formula' && selection) {
+        const { start, end } = selection;
+        const selected = current.text.slice(start, end);
+        const fallback = selected.trim();
+        let number = current.formulas.length + 1;
+        while (current.formulas.some((formula) => formula.token === formulaToken(number))) number++;
+        token = formulaToken(number);
+        const before = current.text.slice(0, start);
+        const after = current.text.slice(end);
+        const replacement = fallback ? selected.replace(fallback, token) :
+          (/\w$/.test(before) ? ' ' : '') + token + (/^\w/.test(after) ? ' ' : '');
+        const text = before + replacement + after;
+        const display = !((before.split('\n').at(-1) ?? '') + (after.split('\n')[0] ?? '')).trim();
+        update(page, { ...editDraftText(current, text), edited: true, formulasEdited: true,
+          formulas: [...current.formulas, { token, rect, display, fallback }] });
+      } else {
+        changeFormula(token, { rect, heightInEm: undefined });
+      }
+      finishDrawing(token);
+      return;
+    }
     const figures = drawing === 'new' ? [...current.figures, manualFigure(rect, current.paragraphs)] :
       current.figures.map((figure) => figure.id === drawing ? { ...figure, rect } : figure);
     update(page, { figures, figuresEdited: true });
-    const id = drawing === 'new' ? figures.at(-1)?.id : drawing;
+    finishDrawing(drawing === 'new' ? figures.at(-1)!.id : drawing);
+  }
+
+  function changeFormula(token: string, change: Partial<DraftFormula>) {
+    setDrafts((previous) => {
+      const draft = previous[page];
+      if (!draft || !draft.formulas.some((item) => item.token === token)) return previous;
+      return { ...previous, [page]: { ...draft, formulasEdited: true,
+        formulas: draft.formulas.map((item) => item.token === token ? { ...item, ...change } : item) } };
+    });
+  }
+
+  function finishDrawing(id: string) {
+    formulaSelection.current = undefined;
+    drawTrigger.current = null;
     setFocusedFigure(id);
     setDrawing(undefined);
     setTab('text');
@@ -294,7 +399,7 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
           const draft = drafts[number];
           update(number, {
             checked: false, ocrFailed: false,
-            ...(draft.edited
+            ...(draft.edited || draft.formulas.length
               ? { ocrCandidate: result }
               : { ...editDraftText(draft, result.text), flag: 'review', note: ocrNote(result) }),
           });
@@ -327,6 +432,12 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
     const paragraphs = assembled?.paragraphs ?? pastedParagraphs(pastedText);
     if (!paragraphs.length) { report('save', '正文为空，请校对、运行 OCR 或粘贴英文。', true); return; }
     if (assembled) {
+      if (assembled.invalidFormulaPage !== undefined) {
+        goToPage(assembled.invalidFormulaPage);
+        setTab('text');
+        report('save', '第 ' + assembled.invalidFormulaPage + ' 页有重复或无效的公式标记，请修改正文。', true);
+        return;
+      }
       if (assembled.missingAnchorPage !== undefined) {
         goToPage(assembled.missingAnchorPage);
         setTab('text');
@@ -515,7 +626,9 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
               拖动框选。也可用方向键移动光标，两次按 Enter 确定两个角，Esc 取消。
             </p>}
             <div className="source-sheet"><PdfView document={pdf.document} page={page} overlay={current &&
-              <FigureOverlay key={page + ':' + drawing} figures={current.figures} drawing={drawing} active={focusedFigure}
+               <FigureOverlay key={page + ':' + drawing} figures={current.figures} drawing={drawing} active={focusedFigure}
+                 formulas={current.formulas.filter(({ token }) => current.text.includes(token)).map(({ token, rect }) => ({ id: token, rect }))}
+                 gutter={gutter} onGutter={gutter !== undefined && !busy ? (value) => changeLayout({ mode: 'double', gutter: value }) : undefined}
                 onDraw={saveBox} onCancel={cancelDrawing} />} /></div>
           </div>
           <div id="import-text" className="text-preview">
@@ -524,8 +637,40 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
                 <h2><label htmlFor="pdf-page-text">第 {page} 页正文</label></h2>
                 <span className={'page-flag ' + current.flag}>{current.flag === 'scan' ? '扫描页' : current.flag === 'review' ? '待校对' : '已提取'}</span>
               </div>
-              <textarea id="pdf-page-text" ref={editor} className="proof-text import-stage" lang="en" rows={12} value={current.text}
-                aria-describedby="pdf-page-note" readOnly={Boolean(busy)}
+               <details key={page} className="import-layout">
+                 <summary>调整本页分栏{current.gutter !== undefined ? ' · 双栏' : ''}</summary>
+                 <div className="row layout-controls">
+                   <label>阅读顺序 <select value={layoutMode.mode} disabled={Boolean(busy) || Boolean(drawing)} onChange={(event) => {
+                     const mode = event.target.value;
+                     changeLayout(mode === 'double' ? { mode: 'double', gutter: current.gutter ?? 0.5 } :
+                       { mode: mode === 'single' ? 'single' : 'auto' });
+                   }}>
+                     <option value="auto">自动识别</option><option value="single">单栏</option><option value="double">双栏</option>
+                   </select></label>
+                   {gutter !== undefined && <label>分栏线位置（{Math.round(gutter * 100)}%）
+                     <input type="range" min={20} max={80} step={1} value={Math.round(gutter * 100)}
+                       disabled={Boolean(busy) || Boolean(drawing)}
+                       onChange={(event) => changeLayout({ mode: 'double', gutter: Number(event.target.value) / 100 })} />
+                   </label>}
+                   <button type="button" disabled={Boolean(busy) || Boolean(drawing)} onClick={() => void previewLayout()}>预览重排</button>
+                 </div>
+                 {layoutPreview && <div className="layout-preview">
+                   <label>重排预览 <textarea lang="en" rows={6} readOnly value={layoutPreview.text} /></label>
+                   {(current.edited || current.figuresEdited || current.formulasEdited) &&
+                     <p className="page-note review">采用后会替换本页手工校对的正文、插图和公式。</p>}
+                   <div className="row figure-actions">
+                     <button type="button" disabled={Boolean(busy) || Boolean(drawing)} onClick={() => {
+                       setDrafts((previous) => ({ ...previous, [page]: layoutPreview }));
+                       setFocusedFigure(undefined);
+                       resetPageTools();
+                       editor.current?.focus({ preventScroll: true });
+                     }}>采用重排结果</button>
+                     <button type="button" onClick={() => resetPageTools()}>保留当前草稿</button>
+                   </div>
+                 </div>}
+               </details>
+               <textarea id="pdf-page-text" ref={editor} className="proof-text import-stage" lang="en" rows={12} value={current.text}
+                 aria-describedby="pdf-page-note" readOnly={Boolean(busy) || Boolean(drawing)}
                 onChange={(event) => update(page, { ...editDraftText(current, event.target.value), edited: true })} />
               <p id="pdf-page-note" className={'muted page-note ' + current.flag}>{current.note}</p>
               {current.ocrFailed && <p className="muted page-note review">此页 OCR 未识别出文字，可重试或手动补录。</p>}
@@ -553,7 +698,14 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
                     onChange={(event) => update(page, { joinPrevious: event.target.checked })} />
                   将本页首段接到上一页末段
                 </label>}
-              <ImportFigures draft={current} document={pdf.document} page={page} busy={Boolean(busy)}
+               {formulaNotice && <p role="status" className="page-note review">{formulaNotice}</p>}
+               <ImportFormulas key={current.id} draft={current} document={pdf.document} page={page}
+                 busy={Boolean(busy) || Boolean(drawing)} onChange={changeFormula} onCrop={startDrawing} onLocate={locateFigure}
+                 onRemove={({ token, fallback }) => {
+                   const text = current.text.replaceAll(token, () => fallback);
+                   update(page, { ...editDraftText(current, text), edited: true, formulasEdited: true });
+                 }} />
+               <ImportFigures draft={current} document={pdf.document} page={page} busy={Boolean(busy) || Boolean(drawing)}
                 active={focusedFigure} onLocate={locateFigure} onFocus={setFocusedFigure}
                 onCrop={startDrawing} onChange={(figures) => update(page, { figures, figuresEdited: true })} />
             </> : <>

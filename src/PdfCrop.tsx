@@ -2,15 +2,18 @@ import { useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { PageRect } from '../shared/contracts';
 
-export function PdfCrop({ document, page, rect, label, error, onNeeded, aspectRatio }: {
+export function PdfCrop({ document, page, rect, label, error, onNeeded, aspectRatio, formulaHeight }: {
   document?: PDFDocumentProxy; page: number; rect: PageRect; label: string; error?: string;
-  onNeeded?: () => void; aspectRatio?: number;
+  onNeeded?: () => void; aspectRatio?: number; formulaHeight?: number;
 }) {
   const target = useRef<HTMLSpanElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [near, setNear] = useState(false);
   const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
-  const ratio = aspectRatio && Math.min(20, Math.max(0.08, aspectRatio));
+  const ratio = aspectRatio && Math.min(formulaHeight ? 80 : 20, Math.max(0.08, aspectRatio));
+  const width = ratio && (formulaHeight
+    ? `min(100%, ${formulaWidth(ratio, formulaHeight)})`
+    : `min(100%, ${ratio * 520}px)`);
 
   useEffect(() => {
     const observer = new IntersectionObserver((entries) => {
@@ -45,11 +48,16 @@ export function PdfCrop({ document, page, rect, label, error, onNeeded, aspectRa
 
   // Reserve the same space before and after rendering so a late-loading image
   // above the reading position cannot move the user's resumed paragraph.
-  return <span ref={target} className={'pdf-crop' + (ratio ? ' sized-crop' : '')} style={ratio ?
-    { aspectRatio: ratio, width: `min(100%, ${ratio * 520}px)` } : undefined}>
+  return <span ref={target} className={'pdf-crop' + (ratio ? ' sized-crop' : '')} style={width ?
+    { aspectRatio: ratio, width } : undefined}>
     {status !== 'ready' && <span className="muted crop-placeholder">
-      {error || (status === 'failed' ? '插图无法显示，可打开原页查看。' : '插图待加载…')}
+      {formulaHeight ? (error || status === 'failed' ? '原页' : '…') :
+        error || (status === 'failed' ? '插图无法显示，可打开原页查看。' : '插图待加载…')}
     </span>}
     <canvas ref={canvas} role="img" aria-label={label} hidden={status !== 'ready'} />
   </span>;
+}
+
+export function formulaWidth(ratio: number, height: number) {
+  return `${Math.min(80, Math.max(0.08, ratio)) * Math.min(4, Math.max(0.8, height))}em`;
 }

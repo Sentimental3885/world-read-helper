@@ -97,6 +97,7 @@ test('从旧版学习库迁移，跨页段落和选区保留准确原页', (t) =
     ALTER TABLE occurrences DROP COLUMN selection_end;
     CREATE UNIQUE INDEX old_occurrences ON occurrences(term, article_id, position, sentence_offset);
     ALTER TABLE paragraphs DROP COLUMN page_starts;
+    ALTER TABLE paragraphs DROP COLUMN formulas;
     PRAGMA user_version = 1;
   `);
   old.close();

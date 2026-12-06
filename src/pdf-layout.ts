@@ -1,14 +1,19 @@
 import type { PageRect } from '../shared/contracts.ts';
+import { draftFormulaPattern, extractFormulas, formulaToken, type FormulaSuggestion } from './pdf-formulas.ts';
 
-export type PdfPiece = { str: string; x: number; y: number; width: number; height: number };
+export type PdfPiece = { str: string; x: number; y: number; width: number; height: number; font?: string;
+  ascent?: number; descent?: number; displayFormula?: boolean };
+export type LayoutChoice = { mode: 'auto' | 'single' } | { mode: 'double'; gutter?: number };
 type Column = 'main' | 'side' | 'left' | 'right' | 'wide';
-type Line = { text: string; x: number; right: number; y: number; height: number; column?: Column; breakBefore?: boolean };
+type Line = { text: string; x: number; right: number; y: number; height: number; column?: Column;
+  breakBefore?: boolean; displayFormula?: boolean };
 type Band = Line[];
-export type PageLayout = { bands: Band[]; width: number; height: number; placementUncertain: boolean };
+export type PageLayout = { pieces: PdfPiece[]; width: number; height: number; placementUncertain: boolean; choice?: LayoutChoice };
 export type TextBlock = { text: string; rect: PageRect; column: Column; height: number };
 export type PageDraft = {
   text: string; note: string; flag: 'review' | 'scan' | 'ok';
   blocks: TextBlock[]; gutter?: number; uncertain?: boolean;
+  formulas?: FormulaSuggestion[];
 };
 type Reflow = { text: string; ambiguousHyphen: boolean };
 
@@ -16,6 +21,7 @@ export const captionLead = /^(?:(?:fig(?:ure)?\.?|plate|table)\s+(?:\d+[a-z]?|[i
 
 const normalize = (text: string) => text.replace(/[\uFB00-\uFB06]/g, (char) => char.normalize('NFKC'))
   .replace(/\s+/g, ' ').trim();
+const heading = (value: string) => value.length <= 95 && /^(?:\d+(?:\.\d+)*\.?\s+[A-Z]|Abstract$)/.test(value);
 
 function joinPieces(pieces: PdfPiece[]) {
   let value = '';
@@ -31,9 +37,13 @@ function joinPieces(pieces: PdfPiece[]) {
   return normalize(value);
 }
 
-export function groupLines(pieces: PdfPiece[], width: number, height: number, placementUncertain = false): PageLayout {
+export function groupLines(pieces: PdfPiece[], width: number, height: number, placementUncertain = false, choice?: LayoutChoice): PageLayout {
+  return { pieces: pieces.filter((piece) => piece.str.trim()), width, height, placementUncertain, choice };
+}
+
+function groupBands(pieces: PdfPiece[]): Band[] {
   const rows: PdfPiece[][] = [];
-  const sorted = pieces.filter((piece) => piece.str.trim()).sort((a, b) => a.y - b.y || a.x - b.x);
+  const sorted = [...pieces].sort((a, b) => a.y - b.y || a.x - b.x);
   const inlineMarks = sorted.filter((piece) => /^[0-9°◦]$/.test(piece.str.trim()) && piece.height < 13);
   const marks = new Set(inlineMarks);
   function add(piece: PdfPiece) {
@@ -44,15 +54,19 @@ export function groupLines(pieces: PdfPiece[], width: number, height: number, pl
   }
   for (const piece of sorted) if (!marks.has(piece)) add(piece);
   for (const mark of inlineMarks) {
-    const aligned = rows.find((row) => row.some((item) => item.height >= mark.height &&
-      Math.abs(mark.y - item.y) <= item.height * 0.6 &&
-      mark.x + mark.width >= item.x - 2 && mark.x <= item.x + item.width + 2));
+    const aligned = rows.find((row) => row.some((item) => {
+      const height = Math.max(mark.height, item.height);
+      const vertical = Math.abs(mark.y - item.y);
+      const gap = Math.max(item.x - mark.x - mark.width, mark.x - item.x - item.width);
+      return (vertical <= height * 0.2 && gap <= height * 1.35) ||
+        (item.height >= mark.height && vertical <= height * 0.6 && gap <= 2);
+    }));
     if (aligned) aligned.push(mark);
     else rows.push([mark]);
   }
   rows.sort((a, b) => a[0].y - b[0].y);
 
-  const bands = rows.map((row) => {
+  return rows.map((row) => {
     const chunks: PdfPiece[][] = [];
     let right = -Infinity;
     for (const piece of row.sort((a, b) => a.x - b.x)) {
@@ -63,9 +77,98 @@ export function groupLines(pieces: PdfPiece[], width: number, height: number, pl
     return chunks.map((chunk) => ({
       x: chunk[0].x, right: Math.max(...chunk.map((part) => part.x + part.width)),
       y: chunk[0].y, height: Math.max(...chunk.map((part) => part.height)), text: joinPieces(chunk),
+      displayFormula: chunk.length === 1 && chunk[0].displayFormula,
     }));
   });
-  return { bands, width, height, placementUncertain };
+}
+
+function scanRows(pieces: PdfPiece[]) {
+  const rows: PdfPiece[][] = [];
+  for (const piece of [...pieces].sort((a, b) => a.y - b.y)) {
+    const row = rows.at(-1);
+    if (row && piece.y - row[0].y < Math.max(2.3, Math.min(piece.height, row[0].height) * 0.43)) row.push(piece);
+    else rows.push([piece]);
+  }
+  return rows;
+}
+
+function lineAtGutter(row: PdfPiece[], gutter: number, width: number) {
+  let left = -Infinity, right = Infinity, start = Infinity, end = -Infinity;
+  let crosses = false;
+  for (const { x, width: span } of row) {
+    const edge = x + span;
+    start = Math.min(start, x);
+    end = Math.max(end, edge);
+    if (edge <= gutter + 1) left = Math.max(left, edge);
+    else if (x >= gutter - 1) right = Math.min(right, x);
+    else if (x < gutter - 2 && edge > gutter + 2) crosses = true;
+  }
+  const em = Math.max(...row.map((piece) => piece.height));
+  const minGap = Math.max(7, em * 0.85);
+  const spansColumns = start < gutter - width * 0.09 && end > gutter + width * 0.09;
+  const wide = spansColumns && (crosses || right - left < minGap);
+  return { wide, paired: !crosses && Number.isFinite(left) && Number.isFinite(right) &&
+    left - start >= width * 0.16 && end - right >= width * 0.16 && right - left >= minGap,
+    clearance: Math.min(gutter - left, right - gutter, 15) };
+}
+
+function detectGutter(rows: PdfPiece[][], width: number) {
+  const candidates = Array.from({ length: 39 }, (_, i) => width * (0.31 + i * 0.01));
+  const minimum = Math.max(3, Math.ceil(rows.length * 0.13));
+  const scores = candidates.flatMap((gutter) => {
+    const evidence = rows.map((row) => lineAtGutter(row, gutter, width));
+    const pairs = evidence.filter(({ paired }) => paired);
+    const wide = evidence.filter((row) => row.wide).length;
+    if (pairs.length < minimum || wide > pairs.length * 1.1) return [];
+    const margin = pairs.reduce((sum, { clearance }) => sum + clearance, 0) / pairs.length;
+    return [{ gutter, score: pairs.length - wide * 0.75 + margin * 0.3 }];
+  });
+  return scores.sort((a, b) => b.score - a.score || Math.abs(a.gutter - width / 2) - Math.abs(b.gutter - width / 2))[0]?.gutter;
+}
+
+function columnSections(rows: PdfPiece[][], gutter: number, width: number, height: number) {
+  const sections: { column: Column; pieces: PdfPiece[] }[] = [];
+  const types = rows.map((row) => lineAtGutter(row, gutter, width));
+  // Title and byline can span both columns even when composed of discrete,
+  // widely spaced names. Look for the white space below this title block.
+  let headerEnd = 0;
+  if (types[0]?.wide) {
+    let biggestGap = 31;
+    for (let index = 1; index < rows.length && rows[index][0].y < height * 0.34; index++) {
+      const gap = rows[index][0].y - rows[index - 1][0].y;
+      const hasColumnsBelow = types.slice(index, index + 10).filter(({ paired }) => paired).length >= 2;
+      if (gap > biggestGap && hasColumnsBelow) {
+        biggestGap = gap;
+        headerEnd = index;
+      }
+    }
+  }
+  let left: PdfPiece[] = [], right: PdfPiece[] = [], wide: PdfPiece[] = [];
+  function flushColumns() {
+    if (left.length) sections.push({ column: 'left', pieces: left });
+    if (right.length) sections.push({ column: 'right', pieces: right });
+    left = [];
+    right = [];
+  }
+  for (const [index, row] of rows.entries()) {
+    const previous = rows[index - 1];
+    const endOfWideLine = wide.length > 0 && !types[index].paired &&
+      row[0].y - previous[0].y < Math.max(...previous.map(({ height }) => height)) * 1.4 &&
+      (row.some(({ x, width: span }) => x < gutter && x + span > gutter) ||
+        (row.every(({ x, width: span }) => x + span < gutter) &&
+          wide[0].x <= gutter - width * 0.08 && Math.abs(Math.min(...row.map(({ x }) => x)) - wide[0].x) < 3));
+    if (index < headerEnd || types[index].wide || endOfWideLine) {
+      flushColumns();
+      wide.push(...row);
+      continue;
+    }
+    if (wide.length) sections.push({ column: 'wide', pieces: wide });
+    wide = [];
+    for (const piece of row) (piece.x + piece.width / 2 < gutter ? left : right).push(piece);
+  }
+  if (wide.length) sections.push({ column: 'wide', pieces: wide });
+  flushColumns();
+  return sections;
 }
 
 function edgeKey(line: Line, layout: PageLayout) {
@@ -202,7 +305,8 @@ function paragraphsFrom(lines: Line[], layout: PageLayout, hasPhotos: boolean) {
     current = [];
   }
   for (const line of lines) {
-    const newParagraph = previous && (line.breakBefore || line.y - previous.y > spacing * 1.55 ||
+    const newParagraph = previous && (line.displayFormula || previous.displayFormula || line.breakBefore || line.y - previous.y > spacing * 1.55 ||
+      heading(line.text) || heading(previous.text) ||
       (hasPhotos && (captionLead.test(line.text) ||
         (captionLead.test(current[0]?.text ?? '') && line.height > previous.height * 1.12))) ||
       (/[.!?]["”’)]?$/.test(previous.text) && line.x - previous.x >= line.height * 0.9) ||
@@ -216,30 +320,57 @@ function paragraphsFrom(lines: Line[], layout: PageLayout, hasPhotos: boolean) {
 }
 
 export function reflowPages(layouts: (PageLayout | null)[], withPhotos: boolean[] = []): PageDraft[] {
+  const prepared = layouts.map((layout) => {
+    if (!layout) return null;
+    const rows = scanRows(layout.pieces);
+    const gutter = layout.choice?.mode === 'single' ? undefined :
+      layout.choice?.mode === 'double' && layout.choice.gutter !== undefined ? layout.choice.gutter * layout.width :
+        detectGutter(rows, layout.width) ?? (layout.choice?.mode === 'double' ? layout.width / 2 : undefined);
+    const parts = gutter === undefined ? [{ column: 'main' as const, pieces: layout.pieces }] :
+      columnSections(rows, gutter, layout.width, layout.height);
+    const formulas: FormulaSuggestion[] = [];
+    const sections = parts.map(({ column, pieces }) => ({
+      column, bands: groupBands(extractFormulas(pieces, layout.width, layout.height, formulas)),
+    }));
+    return { layout, sections, gutter: gutter === undefined ? undefined : gutter / layout.width, formulas };
+  });
   const counts = new Map<string, number>();
-  for (const layout of layouts) {
-    if (!layout) continue;
-    const keys = new Set(layout.bands.flat().map((line) => edgeKey(line, layout)).filter(Boolean));
+  for (const page of prepared) {
+    if (!page) continue;
+    const keys = new Set(page.sections.flatMap(({ bands }) =>
+      bands.flatMap((band) => band.map((line) => edgeKey(line, page.layout)))).filter(Boolean));
     for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  return layouts.map((layout, index) => {
-    if (!layout) return { text: '', blocks: [], uncertain: true, flag: 'review', note: '文本提取失败，可手动校对或运行 OCR。' };
-    const bands = layout.bands.map((band) => band.filter((line) => {
+  return prepared.map((page, index) => {
+    if (!page) return { text: '', blocks: [], uncertain: true, flag: 'review', note: '文本提取失败，可手动校对或运行 OCR。' };
+    const { layout, gutter, formulas } = page;
+    const bands = page.sections.map(({ bands, column }) => ({ column, bands: bands.map((band) => band.filter((line) => {
       const key = edgeKey(line, layout);
-      const pageNumber = /^\d{1,3}$/.test(line.text) && line.y > layout.height * 0.95;
+      const centered = Math.abs((line.x + line.right) / 2 - layout.width / 2) < layout.width * 0.09;
+      const pageNumber = /^\d{1,5}$/.test(line.text) && line.y > layout.height * (centered ? 0.915 : 0.95);
       return !pageNumber && (!key || (counts.get(key) ?? 0) < 2);
-    })).filter((band) => band.length);
-    const ordered = orderLines(bands, layout.width);
-    const sections = (ordered.sections ?? [ordered.lines]).map((lines) => paragraphsFrom(lines, layout, withPhotos[index]));
+    })).filter((band) => band.length) }));
+    const ordered = gutter !== undefined || layout.choice?.mode === 'single'
+      ? { sections: bands.map(({ column, bands }) => bands.map((band) => ({ ...mergeBand(band), column }))), uncertain: false, gutter }
+      : orderLines(bands[0].bands, layout.width);
+    const sections = (ordered.sections ?? [('lines' in ordered ? ordered.lines : [])])
+      .map((lines) => paragraphsFrom(lines, layout, withPhotos[index]));
     const { text, ambiguousHyphen } = combineParagraphs(sections);
     const blocks = sections.flatMap((section) => section.blocks);
     const uncertain = ordered.uncertain || layout.placementUncertain;
-    const draft = { text, blocks, gutter: ordered.gutter, uncertain };
+    const available = new Map(formulas.map((formula) => [formula.token, formula]));
+    const tokens = [...new Set([...text.matchAll(draftFormulaPattern)].map(([token]) => token).filter((token) => available.has(token)))];
+    const locations = new Map(tokens.map((token, index) => [token, formulaToken(index + 1)]));
+    const rename = (value: string) => value.replace(draftFormulaPattern, (token) => locations.get(token) ?? token);
+    const orderedFormulas = Array.from(locations, ([old, token]) => ({ ...available.get(old)!, token }));
+    const draft = { text: rename(text), blocks: blocks.map((block) => ({ ...block, text: rename(block.text) })),
+      gutter: ordered.gutter, uncertain, formulas: orderedFormulas };
     const words = text.match(/[a-z]{2,}/gi)?.length ?? 0;
     if (words < 12) return { ...draft, flag: 'scan', note: '文字层缺失或很少，可运行英文 OCR。' };
     const garbled = (text.match(/[\uFFFD\u0000-\u0008\uE000-\uF8FF]/g)?.length ?? 0) / text.length > 0.008;
     const notes = [];
     if (garbled || uncertain) notes.push('有异常字形、混排或栏序不明确');
+    if (draft.formulas.length) notes.push(`检测到 ${draft.formulas.length} 处公式，请检查裁剪范围`);
     if (ambiguousHyphen) notes.push('已保留行尾连字符');
     if (notes.length) {
       return { ...draft, flag: 'review', note: notes.join('；') + '，请对照原页校对。' };

@@ -1,9 +1,10 @@
-import { cloneElement, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react';
-import type { ArticleFigure, SavedSelection } from '../shared/contracts';
+import { Fragment, cloneElement, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react';
+import { formulaPlaceholder, type ArticleFigure, type Paragraph, type SavedSelection } from '../shared/contracts';
 import { AiConsentDialog } from './AiConsentDialog';
 import { ApiError, aiApi, api, articleApi, message, removeWordOccurrence, saveWord, type Article, type Definition, type Explanation,
   type Preferences, type ReviewMode, type Summary } from './api';
 import { DifficultyBadge } from './DifficultyBadge';
+import { FormulaView } from './FormulaView';
 import { PdfCrop } from './PdfCrop';
 import { PdfView, useRemotePdf } from './PdfView';
 import { TypographyPopover } from './ReadingSettings';
@@ -657,6 +658,23 @@ export function Reader({ article, initialPosition, initialPage, initialStart, in
     setReadingPage(sourcePage);
   }
 
+  function bodyPiece(paragraph: Paragraph, start: number, end: number, range?: Highlight, ai = false, returning = false) {
+    const formulas = paragraph.formulas?.filter(({ offset }) => offset >= start && offset < end);
+    if (!formulas?.length) return <span data-text-offset={start}>{paragraphPiece(paragraph.text, start, end, range, ai, returning)}</span>;
+    let cursor = start;
+    const pieces = formulas.map((formula) => {
+      const from = cursor;
+      cursor = formula.offset + 1;
+      return <Fragment key={formula.offset}>
+        {from < formula.offset && <span data-text-offset={from}>{paragraphPiece(paragraph.text, from, formula.offset, range, ai, returning)}</span>}
+        <span data-text-offset={formula.offset} hidden>{formulaPlaceholder}</span>
+        <FormulaView formula={formula} document={sourcePdf?.document} error={sourcePdf?.error} onNeeded={requestPdf}
+          onOpen={(trigger) => openOriginal(formula.page, trigger)} />
+      </Fragment>;
+    });
+    return <>{pieces}{cursor < end && <span data-text-offset={cursor}>{paragraphPiece(paragraph.text, cursor, end, range, ai, returning)}</span>}</>;
+  }
+
   const pdfPanel = (modal: boolean) => <aside className="reader-side original" ref={modal ? undefined : pdfDock}
     data-closing={!modal && closingDock || undefined} inert={!modal && closingDock}
     aria-labelledby={modal ? 'reader-pdf-title' : 'reader-dock-title'}>
@@ -837,13 +855,17 @@ export function Reader({ article, initialPosition, initialPage, initialStart, in
                   className="page-link" onClick={(event) => openOriginal(sourcePage, event.currentTarget)}>原版第 {sourcePage} 页</button>)}
               </div>}
               <div className={'annotated-paragraph' + (note ? ' has-note' : '')} data-position={index} data-return-target={initialPosition === index && !sourceRange || undefined} tabIndex={-1}>
-                <p data-text-offset={0}>{paragraphPiece(paragraph.text, 0, breakAt, range, Boolean(part), Boolean(returned))}</p>
+                {paragraph.formulas?.length ?
+                  <p>{bodyPiece(paragraph, 0, breakAt, range, Boolean(part), Boolean(returned))}</p> :
+                  <p data-text-offset={0}>{paragraphPiece(paragraph.text, 0, breakAt, range, Boolean(part), Boolean(returned))}</p>}
                 {inlineNote && (selected ? cloneElement(annotation(selected), { key: breakAt }) : note && leavingNote ?
                   cloneElement(leavingNote.view, { key: breakAt, inert: true, 'data-closing': true }) : null)}
                 {breakAt < paragraph.text.length &&
-                  <p className="paragraph-continuation" data-text-offset={breakAt}>
-                    {paragraphPiece(paragraph.text, breakAt, paragraph.text.length, range, Boolean(part))}
-                  </p>}
+                  (paragraph.formulas?.length ?
+                    <p className="paragraph-continuation">{bodyPiece(paragraph, breakAt, paragraph.text.length, range, Boolean(part))}</p> :
+                    <p className="paragraph-continuation" data-text-offset={breakAt}>
+                      {paragraphPiece(paragraph.text, breakAt, paragraph.text.length, range, Boolean(part))}
+                    </p>)}
               </div>
               {figuresAt(index + 1)}
             </div>;

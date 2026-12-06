@@ -1,8 +1,8 @@
 import { AnnotationMode, getDocument, GlobalWorkerOptions, Util, type PDFDocumentProxy } from 'pdfjs-dist';
 import workerSrc from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { groupLines, reflowOcr, reflowPages, type PageLayout, type PdfPiece } from './pdf-layout';
+import { groupLines, reflowOcr, reflowPages, type LayoutChoice, type PageLayout, type PdfPiece } from './pdf-layout';
 import { photosFromOperators, type PhotoBox } from './pdf-photos';
-import { suggestFigures, type FigureSuggestion } from './pdf-figure-layout';
+import { groupLeadingDiagram, suggestFigures, type FigureSuggestion } from './pdf-figure-layout';
 import type { PageRect } from '../shared/contracts';
 
 export type OcrResult = ReturnType<typeof reflowOcr> & { confidence: number };
@@ -29,7 +29,7 @@ export function pdfError(error: unknown) {
 }
 
 export async function extractPages(document: PDFDocumentProxy, first: number, last: number,
-  onPage: (page: number) => void, signal: AbortSignal): Promise<ExtractedPage[]> {
+  onPage: (page: number) => void, signal: AbortSignal, choices: Record<number, LayoutChoice | undefined> = {}): Promise<ExtractedPage[]> {
   const layouts: (PageLayout | null)[] = [];
   const photos: PhotoBox[][] = [];
   const photoNotes: (string | undefined)[] = [];
@@ -56,14 +56,17 @@ export async function extractPages(document: PDFDocumentProxy, first: number, la
           if (!('str' in item) || !item.str) continue;
           const matrix = Util.transform(viewport.transform, item.transform);
           if (Math.abs(matrix[1]) > Math.abs(matrix[0]) * 0.35 || item.dir !== 'ltr') placementUncertain = true;
-          pieces.push({ str: item.str, x: matrix[4], y: matrix[5], height: Math.max(1, item.height), width: item.width });
+          const style = text.value.styles[item.fontName];
+          pieces.push({ str: item.str, x: matrix[4], y: matrix[5], height: Math.max(1, item.height), width: item.width,
+            font: item.fontName, ascent: style?.ascent, descent: style?.descent });
         }
-        layouts[index] = groupLines(pieces, viewport.width, viewport.height, placementUncertain);
+        layouts[index] = groupLines(pieces, viewport.width, viewport.height, placementUncertain, choices[page]);
       }
       if (operators.status === 'rejected') throw operators.reason;
       const config = await cancelable(optionalContent, signal);
       const detected = photosFromOperators(operators.value, viewport, (group) => config?.isVisible(group) ?? true);
-      photos[index] = detected.photos;
+      const layout = layouts[index];
+      photos[index] = layout ? groupLeadingDiagram(layout, detected.photos) : detected.photos;
       if (detected.truncated) photoNotes[index] = '此页图片较多，仅显示前 40 个候选；可手动补充。';
     } catch {
       signal.throwIfAborted();

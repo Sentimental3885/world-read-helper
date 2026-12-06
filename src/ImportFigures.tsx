@@ -96,8 +96,10 @@ const styleFor = (rect: PageRect): CSSProperties => ({
   width: (rect.right - rect.left) * 100 + '%', height: (rect.bottom - rect.top) * 100 + '%',
 });
 
-export function FigureOverlay({ figures, drawing, active, onDraw, onCancel }: {
-  figures: DraftFigure[]; drawing?: string; active?: string; onDraw: (rect: PageRect) => void; onCancel: () => void;
+export function FigureOverlay({ figures, formulas = [], gutter, onGutter, drawing, active, onDraw, onCancel }: {
+  figures: DraftFigure[]; formulas?: { id: string; rect: PageRect }[];
+  gutter?: number; onGutter?: (gutter: number) => void;
+  drawing?: string; active?: string; onDraw: (rect: PageRect) => void; onCancel: () => void;
 }) {
   const start = useRef<Point | undefined>(undefined);
   const [preview, setPreview] = useState<PageRect>();
@@ -114,8 +116,8 @@ export function FigureOverlay({ figures, drawing, active, onDraw, onCancel }: {
 
   return <div className={'figure-overlay' + (drawing ? ' drawing' : '')}
     tabIndex={drawing ? 0 : undefined} role={drawing ? 'group' : undefined}
-    aria-label={drawing ? '裁剪插图区域' : undefined} aria-describedby={drawing ? 'crop-instructions' : undefined}
-    aria-hidden={!drawing} onKeyDown={(event) => {
+    aria-label={drawing ? (drawing === 'new-formula' || drawing.startsWith('⟦公式') ? '裁剪公式区域' : '裁剪插图区域') : undefined}
+    aria-describedby={drawing ? 'crop-instructions' : undefined} aria-hidden={!drawing && !onGutter} onKeyDown={(event) => {
       if (!drawing || event.target !== event.currentTarget) return;
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -160,9 +162,22 @@ export function FigureOverlay({ figures, drawing, active, onDraw, onCancel }: {
         className={'figure-box' + (figure.included ? '' : ' ignored') + ((drawing ?? active) === figure.id ? ' active' : '')}>
         <span>{index + 1}</span>
       </div>)}
+      {formulas.map(({ id, rect }) => <div key={id} style={styleFor(rect)}
+        className={'figure-box formula-box' + ((drawing ?? active) === id ? ' active' : '')} />)}
       {cropPreview && <div className="figure-box drawn" style={styleFor(cropPreview)} />}
       {cursor && <span ref={cursorMark} className="figure-cursor" style={{ left: cursor.x * 100 + '%', top: cursor.y * 100 + '%' }} />}
     </div>
+    {!drawing && gutter !== undefined && <div className="pdf-gutter" aria-hidden="true" style={{ left: gutter * 100 + '%' }}
+      onPointerDown={(event) => {
+        if (!event.isPrimary || !onGutter) return;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        const bounds = event.currentTarget.parentElement!.getBoundingClientRect();
+        onGutter(Math.min(0.8, Math.max(0.2, (event.clientX - bounds.left) / bounds.width)));
+      }} onPointerMove={(event) => {
+        if (!onGutter || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+        const bounds = event.currentTarget.parentElement!.getBoundingClientRect();
+        onGutter(Math.min(0.8, Math.max(0.2, (event.clientX - bounds.left) / bounds.width)));
+      }} data-draggable={Boolean(onGutter) || undefined} />}
     {drawing && <span className="screen-reader-only" role="status">
       {keyboardStart ? '已设置第一个角。' : ''}{cursor ? ' 横向 ' + Math.round(cursor.x * 100) + '%，纵向 ' + Math.round(cursor.y * 100) + '%。' : ''}
     </span>}
