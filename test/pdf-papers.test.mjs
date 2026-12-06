@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { AnnotationMode, getDocument, Util } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { formulaPlaceholder, validateArticleDraft } from '../shared/contracts.ts';
@@ -9,8 +9,10 @@ import { groupLeadingDiagram, suggestFigures } from '../src/pdf-figure-layout.ts
 import { groupLines, reflowPages } from '../src/pdf-layout.ts';
 import { photosFromOperators } from '../src/pdf-photos.ts';
 
+const samplePath = (name) => new URL('../docs/外刊示例/' + name, import.meta.url);
+
 async function extract(name, indices, choice) {
-  const data = new Uint8Array(readFileSync(new URL('../docs/外刊示例/' + name, import.meta.url)));
+  const data = new Uint8Array(readFileSync(samplePath(name)));
   const loading = getDocument({ data, cMapUrl: 'public/pdf/cmaps/', cMapPacked: true,
     standardFontDataUrl: 'public/pdf/standard_fonts/', stopAtErrors: true });
   try {
@@ -57,15 +59,23 @@ test('真实双栏论文保留标题、左栏、右栏及跨栏图注的顺序',
   inOrder(third.text, ['Figure 1: Overall pre-training', '2.3 Transfer Learning', '3 BERT', 'Model Architecture']);
   assert.doesNotMatch(third.text, /Start\/End Span|Unlabeled Sentence A and B Pair/);
   assert.ok(third.figures.some(({ caption }) => third.blocks[caption]?.text.startsWith('Figure 1')));
-  const [single] = await extract('What Is a Leaf.pdf', [1]);
-  assert.equal(single.gutter, undefined);
-  assert.equal(single.formulas.length, 0);
+
   const [forced] = await extract('BERT.pdf', [1], { mode: 'single' });
   assert.equal(forced.gutter, undefined);
   inOrder(forced.text, ['There are two existing strategies', '1 Introduction']);
 });
 
-test('分式、根号及上下标跟随正文保存，校对和跨页合并时重新计算偏移', async () => {
+test('单栏样例保持单栏且不产生公式', {
+  skip: !existsSync(samplePath('What Is a Leaf.pdf')) && '需要本地样例 What Is a Leaf.pdf',
+}, async () => {
+  const [single] = await extract('What Is a Leaf.pdf', [1]);
+  assert.equal(single.gutter, undefined);
+  assert.equal(single.formulas.length, 0);
+});
+
+test('分式、根号及上下标跟随正文保存，校对和跨页合并时重新计算偏移', {
+  skip: !existsSync(samplePath('Attention Is All You Need.pdf')) && '需要本地样例 Attention Is All You Need.pdf',
+}, async () => {
   const [extracted] = await extract('Attention Is All You Need.pdf', [4]);
   const block = extracted.formulas.find(({ display }) => display);
   assert.match(block.fallback, /Attention.*QK.*√.*\(1\)/);
