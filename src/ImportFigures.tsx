@@ -9,7 +9,7 @@ const anchorValue = (anchor: FigureAnchor) =>
 
 export function ImportFigures({ draft, document, page, busy, active, onChange, onCrop, onLocate, onFocus }: {
   draft: DraftPage; document: PDFDocumentProxy; page: number; busy: boolean;
-  active?: string; onChange: (figures: DraftFigure[]) => void; onCrop: (id: string) => void;
+  active?: string; onChange: (figures: DraftFigure[]) => void; onCrop: (id: string, trigger: HTMLButtonElement) => void;
   onLocate: (id: string) => void; onFocus: (id: string) => void;
 }) {
   const moved = captionsToMove(draft);
@@ -49,7 +49,7 @@ export function ImportFigures({ draft, document, page, busy, active, onChange, o
             {figure.note && <p className="page-note review">待校对：{figure.note}。</p>}
             <div className="figure-actions row">
               <button type="button" onClick={() => onLocate(figure.id)}>在原页定位</button>
-              <button type="button" onClick={() => onCrop(figure.id)}>重画裁剪框</button>
+              <button type="button" onClick={(event) => onCrop(figure.id, event.currentTarget)}>重画裁剪框</button>
               <button type="button" disabled={index === 0} onClick={() => reorder(index, -1)}>上移</button>
               <button type="button" disabled={index === draft.figures.length - 1} onClick={() => reorder(index, 1)}>下移</button>
               <button type="button" onClick={() => onChange(draft.figures.filter(({ id }) => id !== figure.id))}>移除候选</button>

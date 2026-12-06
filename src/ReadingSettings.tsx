@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { message, type Preferences } from './api';
+import { setOverlayOrigin } from './motion';
 
 export const defaultPreferences: Preferences = { size: 20, leading: 1.75, theme: 'light' };
 export type ReadingSettingsProps = {
@@ -44,10 +45,12 @@ export function TypographyPopover(props: ReadingSettingsProps) {
   const id = useId();
   const group = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const popover = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
-    group.current?.querySelector('input')?.focus({ preventScroll: true });
+    if (popover.current) setOverlayOrigin(popover.current, trigger.current?.getBoundingClientRect());
+    popover.current?.querySelector('input')?.focus({ preventScroll: true });
     function outside(event: PointerEvent) {
       if (event.target instanceof Node && !group.current?.contains(event.target)) setOpen(false);
     }
@@ -65,8 +68,8 @@ export function TypographyPopover(props: ReadingSettingsProps) {
     }
   }}>
     <button type="button" ref={trigger} className="quiet" aria-expanded={open} aria-controls={id}
-      onClick={() => setOpen(!open)}>Aa 排版</button>
-    <div id={id} className="typography-popover" data-open={open} inert={!open} role="group" aria-label="排版微调">
+      onClick={() => setOpen((current) => !current)}>Aa 排版</button>
+    <div ref={popover} id={id} className="typography-popover" data-open={open} inert={!open} role="group" aria-label="排版微调">
       <ReadingSettings {...props} />
     </div>
   </div>;

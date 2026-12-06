@@ -15,7 +15,7 @@ export type Paragraph = { text: string; firstPage: number | null; lastPage: numb
 export type PageRect = { left: number; top: number; right: number; bottom: number };
 // A slot counts the paragraphs preceding a figure; zero means before the first paragraph.
 export type ArticleFigure = { page: number; rect: PageRect; slot: number; caption: string; aspectRatio?: number };
-export type Article = Summary & { paragraphs: Paragraph[]; figures: ArticleFigure[] };
+export type Article = Summary & { paragraphs: Paragraph[]; figures: ArticleFigure[]; savedSelections?: SavedSelection[] };
 export type ArticleDraft = {
   title: string; source?: string; requestId?: string;
   paragraphs: Array<Pick<Paragraph, 'text'> & Partial<Omit<Paragraph, 'text'>>>;
@@ -27,6 +27,7 @@ export type SavedWord = { term: string };
 export type ReadingProgressUpdate = { position: number; farthestPosition?: number };
 export type Completion = { completedOn: string; completedAt: string };
 export type Selection = { articleId: string; position: number; start: number; end: number };
+export type SavedSelection = Omit<Selection, 'articleId'>;
 export type Definition = { term: string; head: string; definition: string | null; inflectedDefinition?: string };
 export type Occurrence = Pick<Paragraph, 'firstPage' | 'lastPage'> & {
   id: number; articleId: string | null; articleTitle: string; position: number; sentence: string; form: string;
@@ -171,7 +172,9 @@ export const response = {
   articleList: (value: unknown): value is Summary[] => Array.isArray(value) && value.every(isSummary),
   article: (value: unknown): value is Article =>
     isSummary(value) && 'paragraphs' in value && Array.isArray(value.paragraphs) && value.paragraphs.every(isParagraph) &&
-      'figures' in value && validFigures(value.figures, value.firstPage, value.lastPage, value.paragraphs.length),
+      'figures' in value && validFigures(value.figures, value.firstPage, value.lastPage, value.paragraphs.length) &&
+      (!('savedSelections' in value) || (Array.isArray(value.savedSelections) && value.savedSelections.every((range) =>
+        isRecord(range) && isInteger(range.position) && isInteger(range.start) && isInteger(range.end)))),
   savedArticle: (value: unknown): value is SavedArticle => isRecord(value) && isString(value.id) && typeof value.reused === 'boolean',
   progress: isSummary,
   completion: (value: unknown): value is Completion => isRecord(value) && isString(value.completedOn) && isString(value.completedAt),

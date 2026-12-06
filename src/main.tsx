@@ -15,7 +15,7 @@ import { CalendarPage, Shelf, WordsPage } from './LearningPages';
 import { GuidePage } from './GuidePage';
 import { defaultPreferences } from './ReadingSettings';
 import { SettingsPage } from './SettingsPage';
-import { reduceMotion } from './motion';
+import { onReducedMotion, reduceMotion, useSlidingIndicator } from './motion';
 
 const navigation = [
   ['shelf', '书架'], ['reader', '阅读器'],
@@ -28,6 +28,9 @@ function routeAt() {
   const params = new URLSearchParams(query);
   const page = params.get('page');
   const day = params.get('day');
+  const start = params.get('start');
+  const end = params.get('end');
+  const hasRange = start !== null && end !== null && /^\d+$/.test(start) && /^\d+$/.test(end) && Number(end) > Number(start);
   return {
     name: name === 'import' || navigation.some(([key]) => key === name) ? name : 'shelf',
     id: id && /^[a-z0-9-]+$/i.test(id) ? id : undefined,
@@ -35,6 +38,8 @@ function routeAt() {
     page: page && /^\d+$/.test(page) ? Number(page) : undefined,
     day: day && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(day) ? day : undefined,
     section: params.get('section'),
+    start: hasRange ? Number(start) : undefined,
+    end: hasRange ? Number(end) : undefined,
   };
 }
 
@@ -63,12 +68,14 @@ function ReaderRoute({ id, ...props }: ReaderProps) {
 
 function App() {
   const [route, setRoute] = useState(routeAt);
+  const [pageEntry, setPageEntry] = useState<'forward' | 'back' | 'fade'>();
   const [activeReader, setActiveReader] = useState(() => sessionStorage.getItem('press-reader-active') || 'quick-start');
   const [prefs, setPrefs] = useState<Preferences>(() => ({ ...defaultPreferences,
     theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light' }));
   const [status, setStatus] = useState('');
   const [statusVisible, setStatusVisible] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
+  const navRef = useRef<HTMLElement>(null);
   const movedBetweenRoutes = useRef(false);
   const routeScroll = useRef(0);
   const animateTheme = useRef(false);
@@ -77,6 +84,7 @@ function App() {
   const changedPrefs = useRef(false);
   const readerId = route.id ?? activeReader;
   const routeName = route.name;
+  useSlidingIndicator(navRef, routeName);
 
   function notify(text: string) {
     setStatus(text);
@@ -95,52 +103,90 @@ function App() {
     };
     const positions = new Map<string, number>();
     let currentEntry = entry();
+    let currentHash = location.hash;
+    let currentRoute = routeAt();
     let transition: ViewTransition | undefined;
+    let pendingCommit: (() => void) | undefined;
+    let requestedEntry = currentEntry;
     let active = true;
     let revision = 0;
+    const stopMotion = () => { transition?.skipTransition(); if (active) pendingCommit?.(); };
     const change = () => {
-      const latest = ++revision;
       const nextEntry = entry();
-      if (nextEntry !== currentEntry) positions.set(currentEntry, window.scrollY);
-      currentEntry = nextEntry;
+      if (nextEntry === requestedEntry) return;
+      requestedEntry = nextEntry;
+      const latest = ++revision;
+      transition?.skipTransition();
+      pendingCommit = undefined;
       const hash = location.hash;
       const next = routeAt();
-      const apply = () => {
-        if (!active || latest !== revision || hash !== location.hash) return;
+      if (nextEntry === currentEntry && hash === currentHash) return;
+      const differentPage = currentRoute.name !== next.name;
+      const overview = (name: string) => name !== 'reader' && name !== 'import';
+      const canAnimate = differentPage && !reduceMotion() && document.visibilityState === 'visible' &&
+        !document.querySelector('dialog[open]') && next.position === undefined && next.page === undefined;
+      const canSnapshot = canAnimate && overview(currentRoute.name) && overview(next.name) &&
+        Boolean(document.startViewTransition) && window.scrollY === 0 && (positions.get(nextEntry) ?? 0) === 0;
+      const pageEffect = canAnimate && !canSnapshot
+        ? next.name === 'reader' ? 'forward' : next.name === 'shelf' && currentRoute.name === 'reader' ? 'back' : 'fade'
+        : undefined;
+      const apply = (effect: typeof pageEntry = pageEffect) => {
+        if (!active || latest !== revision || hash !== location.hash || pendingCommit !== apply) return;
+        pendingCommit = undefined;
+        if (nextEntry !== currentEntry) positions.set(currentEntry, window.scrollY);
+        currentEntry = nextEntry;
+        currentHash = hash;
+        currentRoute = next;
         routeScroll.current = positions.get(nextEntry) ?? 0;
         movedBetweenRoutes.current = true;
-        flushSync(() => setRoute(next));
+        flushSync(() => {
+          setRoute(next);
+          setPageEntry(reduceMotion() ? undefined : effect);
+        });
       };
-      transition?.skipTransition();
-      if (reduceMotion() || !document.startViewTransition || document.querySelector('dialog[open]') ||
-        window.scrollY > 32 || (positions.get(nextEntry) ?? 0) > 32) {
+      pendingCommit = apply;
+      if (!canSnapshot) {
         apply();
         return;
       }
       const root = document.documentElement;
       root.dataset.routeMotion = '';
-      const current = document.startViewTransition(apply);
+      let current: ViewTransition;
+      try {
+        current = document.startViewTransition(() => apply());
+      } catch {
+        delete root.dataset.routeMotion;
+        apply('fade');
+        return;
+      }
       transition = current;
-      // Skipping before capture rejects ready even though the route update still runs.
       void current.ready.catch(() => {});
-      const finish = () => { if (transition === current) delete root.dataset.routeMotion; };
+      const finish = () => {
+        if (transition !== current) return;
+        delete root.dataset.routeMotion;
+        transition = undefined;
+      };
       void current.finished.then(finish, finish);
     };
     history.scrollRestoration = 'manual';
     window.addEventListener('hashchange', change);
-    const preference = matchMedia('(prefers-reduced-motion: reduce)');
-    const stopMotion = () => transition?.skipTransition();
-    preference.addEventListener('change', stopMotion);
-    window.addEventListener('pointerdown', stopMotion, true);
-    window.addEventListener('keydown', stopMotion, true);
-    window.addEventListener('wheel', stopMotion, { passive: true });
+    const stopOnInput = () => {
+      stopMotion();
+      if (mainRef.current?.hasAttribute('data-page-entry')) setPageEntry(undefined);
+    };
+    const stopWatching = onReducedMotion(stopOnInput);
+    window.addEventListener('pointerdown', stopOnInput, true);
+    window.addEventListener('keydown', stopOnInput, true);
+    window.addEventListener('wheel', stopOnInput, { passive: true });
+    window.addEventListener('scroll', stopMotion, { passive: true });
     return () => {
       active = false;
       window.removeEventListener('hashchange', change);
-      preference.removeEventListener('change', stopMotion);
-      window.removeEventListener('pointerdown', stopMotion, true);
-      window.removeEventListener('keydown', stopMotion, true);
-      window.removeEventListener('wheel', stopMotion);
+      stopWatching();
+      window.removeEventListener('pointerdown', stopOnInput, true);
+      window.removeEventListener('keydown', stopOnInput, true);
+      window.removeEventListener('wheel', stopOnInput);
+      window.removeEventListener('scroll', stopMotion);
       clearTimeout(toastTimer.current);
       stopMotion();
     };
@@ -224,12 +270,12 @@ function App() {
     }}>跳到正文</a>
     <header className="masthead">
       <a className="brand" href="#shelf">外刊学习助手</a>
-      <nav aria-label="主导航">
-        {navigation.map(([key, label]) => <a key={key} href={'#' + key}
-          aria-current={routeName === key ? 'page' : routeName === 'import' && key === 'shelf' ? 'location' : undefined}>{label}</a>)}
+      <nav ref={navRef} aria-label="主导航">
+        {navigation.map(([key, label]) => <a key={key} href={'#' + key} aria-current={routeName === key ? 'page' : routeName === 'import' && key === 'shelf' ? 'location' : undefined}>{label}</a>)}
+        <span className="nav-line-track" aria-hidden="true"><span className="nav-line" /></span>
       </nav>
     </header>
-    <main ref={mainRef} id="main-content" tabIndex={-1}>
+    <main ref={mainRef} id="main-content" tabIndex={-1} data-page-entry={pageEntry}>
       <div className="page-content">
       {routeName === 'shelf' && <Shelf notify={notify} onRemoved={(id) => {
         if (activeReader === id) {
@@ -238,8 +284,8 @@ function App() {
         }
       }} />}
       {routeName === 'import' && <ImportPage key={route.id ?? 'pdf'} initialMode={route.id === 'text' ? 'text' : 'pdf'} notify={notify} />}
-      {routeName === 'reader' && <ReaderRoute key={readerId + ':' + route.position + ':' + route.page} id={readerId}
-        initialPosition={route.position} initialPage={route.page} preferences={prefs} savePreferences={savePreferences} notify={notify} />}
+      {routeName === 'reader' && <ReaderRoute key={readerId + ':' + route.position + ':' + route.page + ':' + route.start + ':' + route.end} id={readerId}
+        initialPosition={route.position} initialPage={route.page} initialStart={route.start} initialEnd={route.end} preferences={prefs} savePreferences={savePreferences} notify={notify} />}
       {routeName === 'words' && <WordsPage />}
       {routeName === 'calendar' && <CalendarPage key={route.day} day={route.day} />}
       {routeName === 'settings' && <SettingsPage preferences={prefs} onChange={savePreferences} />}

@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { photosPdf, scanPdf, textPdf } from './pdf-fixtures.mjs';
 import { waitForLocal } from '../scripts/wait-for-local.mjs';
 
-const [playwrightModule, chrome, realPdf, encryptedPdf] = process.argv.slice(2);
-assert.ok(playwrightModule && chrome, '传入 Playwright Core 的入口文件及 Chrome 可执行文件的路径。');
-const { chromium } = await import(pathToFileURL(resolve(playwrightModule)).href);
-const output = resolve('test-results/browser-' + Date.now());
-await mkdir(output, { recursive: true });
+const [playwrightModule, browserTarget, realPdf, encryptedPdf] = process.argv.slice(2);
+assert.ok(playwrightModule && browserTarget, '传入 Playwright Core 入口及浏览器路径，或 firefox / webkit。');
+const engines = await import(pathToFileURL(resolve(playwrightModule)).href);
+const engine = ['firefox', 'webkit'].includes(browserTarget) ? browserTarget : 'chromium';
+await mkdir(resolve('test-results'), { recursive: true });
+const output = await mkdtemp(resolve('test-results/browser-' + Date.now() + '-'));
 const dbPath = resolve(output, 'learning.sqlite');
 let service;
 
@@ -38,7 +39,10 @@ function stop() {
   });
 }
 
-const browser = await chromium.launch({ executablePath: chrome, headless: true });
+const browser = await engines[engine].launch({
+  executablePath: engine === 'chromium' ? browserTarget : undefined,
+  headless: true,
+});
 try {
   let base = await start();
   const context = await browser.newContext({ viewport: { width: 1270, height: 850 }, reducedMotion: 'reduce' });
@@ -154,24 +158,41 @@ try {
   const id = new URL(page.url()).hash.split('/')[1];
   await page.getByText('The final edit was saved before reading.', { exact: true }).waitFor();
   const positionEndpoint = '**/api/articles/' + id + '/position';
-  let positionAttempts = 0;
-  const failPosition = (route) => ++positionAttempts === 1
-    ? route.fulfill({ status: 500, json: { message: '位置保存失败' } }) : route.continue();
+  const positionAttempts = [];
+  const failPosition = (route) => {
+    positionAttempts.push(route.request().postDataJSON());
+    return positionAttempts.length === 1
+      ? route.fulfill({ status: 500, json: { message: '位置保存失败' } }) : route.continue();
+  };
   await page.route(positionEndpoint, failPosition);
   await page.evaluate(async () => {
     await document.fonts.ready;
     await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
   });
-  await page.evaluate(() => {
-    const paragraphs = document.querySelectorAll('#article-body p');
+  const scrollSamples = await page.evaluate(async () => {
+    const paragraphs = document.querySelectorAll('#article-body [data-position]');
+    const anchor = Math.min(180, Math.round(innerHeight * .3));
+    const samples = [];
     for (const position of [6, 3]) {
-      window.scrollBy(0, paragraphs[position].getBoundingClientRect().top - 145);
+      const paragraph = paragraphs[position];
+      window.scrollBy(0, paragraph.getBoundingClientRect().top - (anchor - 8));
+      const top = paragraph.getBoundingClientRect().top;
       window.dispatchEvent(new Event('scroll'));
+      samples.push({ position, top, scrollY, anchor });
+      await new Promise(requestAnimationFrame);
     }
+    return samples;
   });
-  await waitForLocal(base + '/api/articles/' + id, ({ lastPosition, farthestPosition }) =>
-    lastPosition === 3 && farthestPosition === 6, '防抖后分别保存最近和最远位置，并在失败后重试');
-  assert.ok(positionAttempts >= 2);
+  const positionUrl = base + '/api/articles/' + id;
+  try {
+    await waitForLocal(positionUrl, ({ lastPosition, farthestPosition }) =>
+      lastPosition === 3 && farthestPosition === 6, '防抖后分别保存最近和最远位置，并在失败后重试');
+  } catch (error) {
+    const { lastPosition, farthestPosition } = await (await fetch(positionUrl)).json();
+    throw new Error(JSON.stringify({ scrollSamples, positionAttempts, lastPosition, farthestPosition }), { cause: error });
+  }
+  assert.ok(positionAttempts.length >= 2);
   await page.unroute(positionEndpoint, failPosition);
 
   let pdfRequests = 0;
@@ -210,7 +231,23 @@ try {
   const paragraph = page.locator('#article-body p').filter({ hasText: 'The cities planted trees' });
   await select(paragraph, 'cities');
   await page.locator('.lookup strong').getByText('city', { exact: true }).waitFor();
-  await button('收藏到生词本').click();
+  const bookmark = page.locator('.bookmark-button');
+  const unsavedWidth = (await bookmark.boundingBox()).width;
+  await button('收藏原句').click();
+  await button('已收藏').waitFor();
+  assert.equal((await bookmark.boundingBox()).width, unsavedWidth);
+  await page.reload();
+  await select(paragraph, 'cities');
+  await button('已收藏').waitFor();
+  const failRemove = (route) => route.fulfill({ status: 500, json: { message: '测试取消失败。' } });
+  await page.route('**/api/word-occurrences', failRemove, { times: 1 });
+  await button('已收藏').click();
+  await page.getByRole('alert').filter({ hasText: '测试取消失败。' }).waitFor();
+  assert.equal(await bookmark.getAttribute('aria-pressed'), 'true');
+  await button('重试取消').click();
+  await button('收藏原句').waitFor();
+  assert.deepEqual(await (await fetch(base + '/api/words')).json(), []);
+  await button('收藏原句').click();
   await button('已收藏').waitFor();
   await button('关闭释义').click();
   await select(paragraph, 'cut', 'keyboard');
@@ -259,6 +296,14 @@ try {
   await select(paragraph, 'cut');
   await button('解释这句里的意思').click();
   await page.getByRole('dialog').getByText(/会发送所选词/).waitFor();
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.evaluate(() => document.documentElement.style.setProperty('--motion-overlay-exit', '1000ms'));
+  await page.keyboard.press('Escape');
+  await page.locator('dialog.ai-consent-dialog[open]').waitFor({ state: 'hidden' });
+  await button('重试').click();
+  await page.locator('dialog.ai-consent-dialog[open]').waitFor();
+  await page.evaluate(() => document.documentElement.style.removeProperty('--motion-overlay-exit'));
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await button('同意并生成').click();
   for (const [, message] of aiFailures) {
     await page.getByText(message, { exact: true }).waitFor();
@@ -489,17 +534,31 @@ try {
   await page.getByText('OCR 已取消', { exact: false }).waitFor();
   assert.equal(await scannedDraft.inputValue(), corrected);
   await button('识别已勾选页（1）').click();
+  await button('取消识别').waitFor();
+  await upload('replacement.pdf', textPdf());
+  await page.getByText('replacement.pdf', { exact: true }).waitFor();
+  await button('提取正文').click();
+  await page.getByText('提取完成，可以逐页校对。').waitFor();
+  assert.notEqual(await page.getByRole('textbox', { name: '第 1 页正文' }).inputValue(), corrected);
+  assert.equal(await page.getByText('查看 OCR 候选', { exact: true }).count(), 0);
+  await upload('scanned-page.pdf', scanPdf(image));
+  await button('提取正文').click();
+  await page.getByText('文字层缺失或很少', { exact: false }).waitFor();
+  await scannedDraft.fill(corrected);
+  await button('识别已勾选页（1）').click();
   await page.getByText('OCR 已完成，请校对识别结果。').waitFor({ timeout: 45000 });
   assert.equal(await scannedDraft.inputValue(), corrected);
   await page.getByText('查看 OCR 候选', { exact: true }).click();
   assert.match(await page.getByRole('textbox', { name: 'OCR 候选正文' }).inputValue(), /Offline reading works for students/i);
   await button('保留校对稿').click();
   assert.equal(await scannedDraft.inputValue(), corrected);
+  assert.equal(await scannedDraft.evaluate((node) => document.activeElement === node), true);
   await page.getByLabel('对此页运行英文 OCR').check();
   await button('识别已勾选页（1）').click();
   await page.getByText('查看 OCR 候选', { exact: true }).click({ timeout: 45000 });
   await button('采用 OCR 候选').click();
   assert.match(await scannedDraft.inputValue(), /Offline reading works for students/i);
+  assert.equal(await scannedDraft.evaluate((node) => document.activeElement === node), true);
   await button('保存并阅读').click();
   await page.getByRole('heading', { name: 'scanned-page' }).waitFor();
   await button('读完并打卡').click();
@@ -637,8 +696,10 @@ try {
   await nav('生词本');
   await page.getByRole('heading', { name: 'city' }).waitFor();
   await page.getByText('1 处原文').click();
-  await page.getByRole('link', { name: '回到段落' }).click();
+  await page.getByRole('link', { name: '回到原句' }).click();
   await page.getByRole('heading', { name: 'Trees in the City' }).waitFor();
+  assert.equal(await page.locator('.source-return-highlight').textContent(), 'The cities planted trees to keep their parks cool.');
+  assert.equal(await page.locator('[data-position]:focus').count(), 1);
   await nav('书架');
   page.once('dialog', (dialog) => dialog.accept());
   await page.locator('.shelf-item').filter({ hasText: 'Trees in the City' }).getByRole('button', { name: '删除' }).click();
@@ -654,7 +715,7 @@ try {
   await nav('生词本');
   await page.getByText('1 处原文').click();
   await page.getByText('Trees in the City（文章已删除）').waitFor();
-  assert.equal(await cityEntry.getByRole('link', { name: '回到段落', exact: true }).count(), 0);
+  assert.equal(await cityEntry.getByRole('link', { name: /回到原句|回到段落/ }).count(), 0);
   assert.match(await cityEntry.locator('blockquote').innerText(), /The cities planted trees/);
   await nav('书架');
   await page.getByRole('link', { name: '粘贴正文' }).click();
@@ -665,7 +726,7 @@ try {
   await page.locator('.metadata summary').click();
   await page.getByText(/样本较少/).waitFor();
   const pastedId = new URL(page.url()).hash.split('/')[1];
-  const touch = await browser.newContext({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true });
+  const touch = await browser.newContext({ viewport: { width: 360, height: 800 }, isMobile: engine !== 'firefox', hasTouch: true });
   try {
     const touchPage = await touch.newPage();
     await touchPage.goto(base + '/#reader/' + pastedId);
@@ -709,7 +770,7 @@ try {
   await joined.waitFor();
   for (const occurrence of [1, 2]) {
     await select(joined, 'cut', 'pointerup', occurrence);
-    await button('收藏到生词本').click();
+    await button('收藏原句').click();
     await button('已收藏').waitFor();
     await button('关闭释义').click();
   }

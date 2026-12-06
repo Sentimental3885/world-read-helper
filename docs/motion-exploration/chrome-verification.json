@@ -1,0 +1,38 @@
+{
+  "chrome": "158.0.8127.108",
+  "desktop": {
+    "native": {
+      "term": "planted",
+      "highlight": 1
+    },
+    "withinStage": true,
+    "navLine": {
+      "start": 524.40625,
+      "during": {
+        "x": 544.6415405273438,
+        "target": 766.078125,
+        "animations": 1
+      },
+      "end": 766.078125
+    },
+    "mastheadStable": true,
+    "modalAndDockFocus": true,
+    "finalRapidNavigation": "shelf",
+    "instantAnimations": 0
+  },
+  "phone": {
+    "anchorDelta": 0,
+    "noteBeforeNextSentence": true,
+    "modal": {
+      "x": 0,
+      "y": 0,
+      "width": 390,
+      "height": 844
+    },
+    "focusReturned": true,
+    "progress": 2,
+    "reducedAnimations": 0,
+    "scrollWidth": 390
+  },
+  "narrowScrollWidth": 320
+}

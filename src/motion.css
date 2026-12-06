@@ -10,6 +10,21 @@
   --motion-control: cubic-bezier(.2, 0, .2, 1);
   --motion-shift: 4px;
   --motion-overlay-shift: 7px;
+  --motion-feedback: var(--motion-fast);
+  --motion-navigation-line: 180ms;
+  --motion-overlay-enter: var(--motion-normal);
+  --motion-overlay-exit: var(--motion-quick);
+  --motion-disclosure: 180ms;
+  --motion-list-shift: 180ms;
+  --motion-marginalia-line: 240ms;
+  --motion-marginalia-enter: 220ms;
+  --motion-marginalia-update: 160ms;
+  --motion-marginalia-exit: 180ms;
+  --motion-marginalia-ease: cubic-bezier(.22, 1, .36, 1);
+  --motion-marginalia-shift: -4px;
+  --motion-inline-note: 180ms;
+  --motion-pdf-dock-shift: 12px;
+  --motion-pdf-fullscreen-shift: 16px;
   background: var(--paper);
 }
 
@@ -20,17 +35,27 @@
 ::view-transition-group(page-content) { animation: none; }
 ::view-transition-image-pair(page-content) { isolation: auto; }
 ::view-transition-old(page-content), ::view-transition-new(page-content) { mix-blend-mode: normal; height: 100%; object-fit: none; object-position: left top; }
-::view-transition-old(page-content) { animation: page-out var(--motion-fast) var(--motion-leave) both; }
-::view-transition-new(page-content) { animation: page-in var(--motion-quick) var(--motion-settle) both; }
-:root:has(.overview-heading)::view-transition-new(page-content) { --motion-shift: 0px; }
+::view-transition-old(page-content) { animation: page-out var(--motion-normal) var(--motion-leave) both; }
+::view-transition-new(page-content) { animation: page-crossfade var(--motion-normal) var(--motion-settle) both; }
 @keyframes page-out { to { opacity: 0; } }
-@keyframes page-in { from { opacity: .78; translate: 0 var(--motion-shift); } }
+@keyframes page-crossfade { from { opacity: 0; } }
+@keyframes page-fade { from { opacity: .5; translate: 0 var(--page-shift, 0px); } }
+@keyframes source-return { from { background-color: var(--highlight); color: var(--highlight-ink); } }
+.source-return-highlight, [data-return-target] {
+  animation: source-return var(--motion-slow) var(--motion-settle);
+}
+#main-content[data-page-entry="forward"] .page-content > :is(.reader-page, .guide-page) { --page-shift: 8px; }
+#main-content[data-page-entry="back"] .page-content > * { --page-shift: -6px; }
+#main-content[data-page-entry="forward"] .page-content > :is(.reader-page, .guide-page),
+#main-content:is([data-page-entry="back"], [data-page-entry="fade"]) .page-content > * {
+  animation: page-fade var(--motion-normal) var(--motion-settle) backwards;
+}
 
 :where(button, .button, input, select, textarea, summary, a) {
-  transition: color var(--motion-fast) var(--motion-control),
-    background-color var(--motion-fast) var(--motion-control),
-    border-color var(--motion-fast) var(--motion-control),
-    text-decoration-color var(--motion-fast) var(--motion-control);
+  transition: color var(--motion-feedback) var(--motion-control),
+    background-color var(--motion-feedback) var(--motion-control),
+    border-color var(--motion-feedback) var(--motion-control),
+    text-decoration-color var(--motion-feedback) var(--motion-control);
 }
 :where(button, .button) { transition-property: color, background-color, border-color, text-decoration-color, box-shadow; }
 :where(input, select, textarea):focus-visible { border-color: var(--accent); }
@@ -38,19 +63,24 @@
   box-shadow: inset 0 0 0 1px currentColor;
 }
 :where(button, .button):focus-visible { z-index: 1; }
-.masthead nav a { position: relative; }
-.masthead nav a[aria-current] { border-color: transparent; }
-.masthead nav a::after {
-  content: "";
+.masthead nav, .import-methods { position: relative; }
+.masthead nav[data-line-ready] a[aria-current],
+.import-methods[data-line-ready] button[aria-pressed="true"] { border-color: transparent; }
+.nav-line-track { position: absolute; inset: 0; overflow: clip; pointer-events: none; }
+.nav-line {
   position: absolute;
-  inset: auto 0 -2px;
+  inset: 0 auto auto 0;
+  width: 1px;
   height: 2px;
   background: var(--accent);
-  opacity: 0;
-  scale: .6 1;
-  transition: opacity var(--motion-quick), scale var(--motion-normal) var(--motion-settle);
+  pointer-events: none;
+  visibility: hidden;
+  transform-origin: left center;
+  transform: translate(var(--nav-line-x, 0px), calc(var(--nav-line-y, 0px) - 2px)) scaleX(var(--nav-line-width, 0));
+  transition: transform var(--motion-navigation-line) var(--motion-settle);
 }
-.masthead nav a[aria-current]::after { opacity: 1; scale: 1; }
+[data-line-ready] .nav-line { visibility: visible; }
+[data-line-snap] .nav-line { transition: none; }
 .masthead nav a:active { background: var(--wash); }
 .settings-switch-track { justify-content: flex-start; transition: background-color var(--motion-normal), border-color var(--motion-normal); }
 .settings-switch[aria-checked="true"] .settings-switch-track { justify-content: flex-start; }
@@ -66,36 +96,56 @@
     block-size: auto;
     overflow: clip;
     opacity: 1;
-    transition: block-size var(--motion-normal) var(--motion-settle), opacity var(--motion-quick),
-      content-visibility var(--motion-normal) allow-discrete, display var(--motion-normal) allow-discrete;
+    transition: block-size var(--motion-disclosure) var(--motion-settle),
+      opacity var(--motion-disclosure) var(--motion-settle),
+      content-visibility var(--motion-disclosure) allow-discrete, display var(--motion-disclosure) allow-discrete;
   }
-  details:not([open])::details-content, .motion-disclosure[data-open="false"] { block-size: 0; opacity: 0; }
-  @starting-style { .motion-disclosure[data-open="true"] { block-size: 0; opacity: 0; } }
+  details:not([open])::details-content, .motion-disclosure[data-open="false"] {
+    block-size: 0;
+    opacity: .55;
+    transition-timing-function: var(--motion-leave);
+  }
+  @starting-style { .motion-disclosure[data-open="true"] { block-size: 0; opacity: .55; } }
 }
 
 /* CSS holds the old paint in the top layer while native close restores focus. */
 dialog, .typography-popover {
+  --overlay-duration: var(--motion-overlay-exit);
+  --overlay-ease: var(--motion-leave);
   opacity: 0;
-  translate: 0 var(--motion-overlay-shift);
-  transition: opacity var(--motion-quick) var(--motion-leave), translate var(--motion-quick) var(--motion-leave),
-    display var(--motion-quick) allow-discrete, overlay var(--motion-quick) allow-discrete;
+  translate: var(--overlay-x, 0px) var(--overlay-offset, var(--motion-overlay-shift));
+  scale: var(--overlay-start-scale, 1);
+  transform-origin: var(--overlay-origin, center);
+  transition: opacity var(--overlay-duration) var(--overlay-ease), translate var(--overlay-duration) var(--overlay-ease),
+    scale var(--overlay-duration) var(--overlay-ease),
+    display var(--overlay-duration) allow-discrete, overlay var(--overlay-duration) allow-discrete;
 }
 dialog:not([open]), .typography-popover[data-open="false"] { pointer-events: none; }
 .typography-popover[data-open="false"] { display: none; }
 dialog[open], .typography-popover[data-open="true"] {
   opacity: 1;
   translate: none;
-  transition-duration: var(--motion-normal);
-  transition-timing-function: var(--motion-settle);
+  scale: 1;
+  --overlay-duration: var(--motion-overlay-enter);
+  --overlay-ease: var(--motion-settle);
 }
+.typography-popover, .ai-consent-dialog, .settings-profile-dialog, .reader-pdf-dialog.expanded-pdf {
+  --overlay-start-scale: .97;
+}
+.typography-popover { --overlay-offset: -4px; --overlay-origin: top right; }
+.ai-consent-dialog, .settings-profile-dialog { --overlay-offset: 0px; }
 dialog::backdrop {
   opacity: 0;
-  transition: opacity var(--motion-quick), display var(--motion-quick) allow-discrete, overlay var(--motion-quick) allow-discrete;
+  transition: opacity var(--motion-overlay-exit), display var(--motion-overlay-exit) allow-discrete, overlay var(--motion-overlay-exit) allow-discrete;
 }
-dialog[open]::backdrop { opacity: 1; transition-duration: var(--motion-normal); }
+dialog[open]::backdrop { opacity: 1; transition-duration: var(--motion-overlay-enter); }
 dialog:not([open])::backdrop { pointer-events: none; }
 @starting-style {
-  dialog[open], .typography-popover[data-open="true"] { opacity: 0; translate: 0 var(--motion-overlay-shift); }
+  dialog[open], .typography-popover[data-open="true"] {
+    opacity: 0;
+    translate: var(--overlay-x, 0px) var(--overlay-offset, var(--motion-overlay-shift));
+    scale: var(--overlay-start-scale, 1);
+  }
   dialog[open]::backdrop { opacity: 0; }
 }
 
@@ -106,44 +156,123 @@ dialog:not([open])::backdrop { pointer-events: none; }
 }
 .reader-annotation[data-closing] { opacity: 0; pointer-events: none; }
 .selected-text, #article-body mark { border-radius: 2px; box-decoration-break: clone; }
-.reader-annotation blockquote { overflow-wrap: anywhere; }
-@starting-style { .reader-annotation { opacity: .35; } }
-@media (min-width: 1080px) {
-  .with-annotation .reader-annotation::before {
-    transform-origin: left center;
-    animation: annotation-line var(--motion-normal) var(--motion-settle) both;
-  }
-  .with-annotation .reader-annotation { translate: none; }
-  .with-annotation .reader-annotation[data-closing] { translate: var(--motion-shift) 0; }
-  @starting-style { .with-annotation .reader-annotation { translate: var(--motion-shift) 0; } }
+.reader-annotation { overflow-wrap: anywhere; }
+
+::highlight(reader-lookup) { background-color: var(--highlight); color: var(--highlight-ink); }
+
+.reader-connector {
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
 }
-@keyframes annotation-line { from { opacity: .35; scale: 0 1; } }
+.reader-connector path {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.15;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+  opacity: .72;
+}
+
+.reader-connector path[data-withdrawing] { stroke-dashoffset: 1; opacity: 0; }
+@media (min-width: 1080px) {
+  .with-annotation .reader-annotation { z-index: 1; transition: none; }
+  .with-annotation .reader-annotation[data-closing]:not([data-withdrawing]) { opacity: 1; }
+  .with-annotation .reader-annotation[data-withdrawing] { opacity: 0; translate: var(--motion-marginalia-shift) 0; }
+}
+
+@starting-style {
+  .reader-layout:not(.with-annotation) .reader-annotation { opacity: .55; }
+}
 @supports (interpolate-size: allow-keywords) {
   .reader-layout:not(.with-annotation) .reader-annotation {
+    --inline-note-duration: var(--motion-inline-note);
     interpolate-size: allow-keywords;
     block-size: auto;
     overflow: clip;
-    transition: opacity var(--motion-quick), block-size var(--motion-normal) var(--motion-settle),
-      padding-block var(--motion-normal) var(--motion-settle), margin-block-start var(--motion-normal) var(--motion-settle);
+    transition: opacity var(--inline-note-duration) var(--motion-settle), block-size var(--inline-note-duration) var(--motion-settle),
+      padding-block var(--inline-note-duration) var(--motion-settle), margin-block-start var(--inline-note-duration) var(--motion-settle),
+      display var(--inline-note-duration) allow-discrete;
   }
-  .reader-layout:not(.with-annotation) .reader-annotation[data-closing] { block-size: 0; padding-block: 0; margin-block-start: 0; }
+  .reader-layout:not(.with-annotation) .reader-annotation[data-quick]:not([data-closing]) { --inline-note-duration: var(--motion-feedback); }
+  .reader-layout:not(.with-annotation) .reader-annotation[data-closing] {
+    block-size: 0;
+    padding-block: 0;
+    margin-block-start: 0;
+    transition-timing-function: var(--motion-leave);
+  }
   @starting-style {
     .reader-layout:not(.with-annotation) .reader-annotation { block-size: 0; padding-block: 0; margin-block-start: 0; }
   }
 }
 .with-side .reader-side {
+  --dock-duration: var(--motion-overlay-enter);
+  --dock-ease: var(--motion-settle);
   opacity: 1;
-  transition: opacity var(--motion-quick) var(--motion-settle), translate var(--motion-quick) var(--motion-settle);
+  transition: opacity var(--dock-duration) var(--dock-ease), translate var(--dock-duration) var(--dock-ease);
 }
-.reader-side[data-closing] { opacity: 0; translate: var(--motion-shift) 0; }
-@starting-style { .with-side .reader-side { opacity: .5; translate: var(--motion-shift) 0; } }
-.motion-result, .calendar-records, .dates tbody, .word-list-state, .shelf-empty,
-.shelf-list, .word-index, .file-summary, .workbench-bar, .pdf-sheet:not([hidden]) {
+.with-side .reader-side[data-closing] {
+  --dock-duration: var(--motion-overlay-exit);
+  --dock-ease: var(--motion-leave);
+  opacity: 0;
+  translate: var(--motion-pdf-dock-shift) 0;
+  pointer-events: none;
+}
+@starting-style { .with-side .reader-side { opacity: .55; translate: var(--motion-pdf-dock-shift) 0; } }
+@media (max-width: 760px) {
+  .reader-pdf-dialog { --overlay-offset: var(--motion-pdf-fullscreen-shift); }
+}
+.motion-result, .calendar-records, .shelf-empty, .shelf-list,
+.file-summary, .import-stage, .pdf-sheet:not([hidden]) {
   animation: content-reveal var(--motion-quick) var(--motion-settle) backwards;
 }
-@keyframes content-reveal { from { opacity: .65; } }
-.dates tbody:focus-within { animation: none; }
-.note-actions [data-confirmed], .article-end [data-confirmed] {
+@keyframes content-reveal { from { opacity: .78; } }
+.with-annotation .reader-annotation .motion-result { animation-duration: var(--motion-feedback); }
+.calendar-month[data-month-direction="1"] { --month-offset: var(--motion-shift); }
+.calendar-month[data-month-direction="-1"] { --month-offset: calc(-1 * var(--motion-shift)); }
+.calendar-month[data-month-direction] :is(#calendar-month-heading, .dates tbody) {
+  animation: month-enter var(--motion-quick) var(--motion-settle) both;
+}
+@keyframes month-enter { from { opacity: .78; translate: var(--month-offset) 0; } }
+.note-actions .bookmark-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+  transition: background-color var(--motion-feedback) var(--motion-control),
+    border-color var(--motion-feedback) var(--motion-control), color var(--motion-feedback) var(--motion-control),
+    scale var(--motion-feedback) var(--motion-settle);
+}
+.bookmark-button:active:not([aria-disabled="true"]) { scale: .97; }
+.bookmark-button svg { flex: none; }
+.bookmark-button path {
+  stroke: currentColor;
+  stroke-width: 1.2;
+  stroke-linejoin: round;
+  fill: transparent;
+  transition: fill var(--motion-feedback) var(--motion-settle);
+}
+.note-actions .bookmark-button[aria-pressed="true"] {
+  background-color: var(--button-bg);
+  border-color: var(--button-bg);
+  color: var(--button-ink);
+}
+.bookmark-button[aria-pressed="true"] path { fill: currentColor; }
+.bookmark-label { display: grid; }
+.bookmark-label span {
+  grid-area: 1 / 1;
+  transition: opacity var(--motion-feedback) var(--motion-settle), translate var(--motion-feedback) var(--motion-settle);
+}
+.bookmark-label [aria-hidden="true"] { opacity: 0; translate: 0 2px; }
+.bookmark-button[data-pending] svg { opacity: .62; }
+
+.article-end [data-confirmed] {
   background: var(--wash);
   border-color: var(--accent);
   color: var(--accent);
@@ -158,9 +287,8 @@ dialog:not([open])::backdrop { pointer-events: none; }
   border-radius: 2px;
   font-size: .875rem;
   opacity: 0;
-  translate: 0 var(--motion-shift);
   pointer-events: none;
-  transition: visibility var(--motion-quick) allow-discrete, opacity var(--motion-quick), translate var(--motion-quick) var(--motion-settle);
+  transition: visibility var(--motion-quick) allow-discrete, opacity var(--motion-quick) var(--motion-settle);
 }
 .toast.visible { opacity: 1; translate: none; padding: 9px 13px; }
 .motion-status:where(:not(:empty, [hidden])), :where(.feedback, .note-error) {
@@ -177,11 +305,12 @@ dialog:not([open])::backdrop { pointer-events: none; }
 }
 .import-notice[data-working] { color: var(--accent); }
 
-/* Theme transitions are armed only by a user action. Surfaces and controls opt in. */
-:root[data-theme-changing] :where(body, .reader-controls, .reader-annotation, .settings-preview,
-  .file-summary, .drop-zone, dialog, .typography-popover, .word-occurrences) {
-  transition: background-color var(--motion-normal) var(--motion-control), color var(--motion-normal) var(--motion-control),
-    border-color var(--motion-normal) var(--motion-control);
+/* Only the exposed paper transitions. Text and its supporting surface switch together. */
+:root[data-theme-changing] body { transition: background-color var(--motion-normal) var(--motion-control); }
+:root[data-theme-changing] :where(button, .button, input, select, textarea, summary, a),
+:root[data-theme-changing] .settings-switch-track { transition-property: none; }
+:root[data-theme-changing] .settings-switch-track::before {
+  transition-property: translate;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -193,5 +322,33 @@ dialog:not([open])::backdrop { pointer-events: none; }
     --motion-slow: var(--motion-instant);
     --motion-shift: 0px;
     --motion-overlay-shift: 0px;
+    --motion-navigation-line: var(--motion-instant);
+    --motion-marginalia-line: var(--motion-instant);
+    --motion-marginalia-enter: var(--motion-instant);
+    --motion-marginalia-update: var(--motion-instant);
+    --motion-marginalia-exit: var(--motion-instant);
+    --motion-marginalia-shift: 0px;
+    --motion-inline-note: var(--motion-instant);
+    --motion-disclosure: var(--motion-instant);
+    --motion-list-shift: var(--motion-instant);
+    --motion-pdf-dock-shift: 0px;
+    --motion-pdf-fullscreen-shift: 0px;
   }
+
+  /* Cancel motion already in progress when the system preference changes. */
+  :root :is(button, .button, input, select, textarea, summary, a, dialog, .typography-popover,
+    .settings-switch-track, .motion-disclosure, .reader-annotation, .reader-layout:not(.with-annotation) .reader-annotation,
+    .with-side .reader-side, .toast, .import-progress span),
+  :root[data-theme-changing] body,
+  :root .bookmark-button path, :root .bookmark-label span,
+  :root .nav-line, :root .settings-switch-track::before, :root .word-source-toggle::before,
+  :root .shelf-difficulty .level::after, :root dialog::backdrop { transition-property: none; }
+  details::details-content { transition-property: none; }
+
+  :root .calendar-month[data-month-direction] :is(#calendar-month-heading, .dates tbody),
+  :root :is(.motion-result, .calendar-records, .shelf-empty, .shelf-list,
+    .file-summary, .import-stage, .pdf-sheet, .motion-status, .feedback, .note-error) { animation-name: none; }
+  #main-content[data-page-entry] .page-content > *, .source-return-highlight, [data-return-target] { animation-name: none; }
+  .bookmark-button:active:not([aria-disabled="true"]) { scale: 1; }
+  ::view-transition-old(page-content), ::view-transition-new(page-content) { animation-name: none; }
 }

@@ -6,12 +6,25 @@ type Positions = Required<ReadingProgressUpdate>;
 
 export const readingAnchor = () => Math.min(180, Math.round(window.innerHeight * 0.3));
 
+export function paragraphAtAnchor(paragraphs: NodeListOf<HTMLElement>, anchor: number) {
+  let first = 0;
+  let last = paragraphs.length;
+  while (first < last) {
+    const middle = Math.floor((first + last) / 2);
+    if (paragraphs[middle].getBoundingClientRect().bottom < anchor) first = middle + 1;
+    else last = middle;
+  }
+  return paragraphs.item(first) ?? undefined;
+}
+
 export function useReadingProgress(article: Article, bodyRef: RefObject<HTMLDivElement | null>, ready: RefObject<boolean>,
   onPosition: (summary: Summary) => void, onError: (text: string) => void) {
   const callbacks = useRef({ onPosition, onError });
   callbacks.current = { onPosition, onError };
   useEffect(() => {
-    if (article.kind === 'guide') return;
+    const paragraphs = bodyRef.current?.querySelectorAll<HTMLElement>('[data-position]');
+    if (article.kind === 'guide' || !paragraphs?.length) return;
+    const lastParagraph = paragraphs[paragraphs.length - 1];
     let active = true;
     let timer = 0;
     let pending: Positions | undefined;
@@ -68,12 +81,8 @@ export function useReadingProgress(article: Article, bodyRef: RefObject<HTMLDivE
 
     function changed() {
       if (!ready.current) return;
-      const paragraphs = bodyRef.current?.querySelectorAll<HTMLElement>('[data-position]');
-      if (!paragraphs?.length) return;
-      const anchor = readingAnchor();
       // Scrolling rounds offsets to whole CSS pixels while text bounds can be fractional.
-      const visible = [...paragraphs].find((element) => element.getBoundingClientRect().bottom >= anchor - 1);
-      const candidate = visible ?? paragraphs[paragraphs.length - 1];
+      const candidate = paragraphAtAnchor(paragraphs!, readingAnchor() - 1) ?? lastParagraph;
       if (candidate.getBoundingClientRect().top >= window.innerHeight) return;
       const position = Number(candidate.dataset.position);
       pending = { position, farthestPosition: Math.max(position, pending?.farthestPosition ?? -1) };

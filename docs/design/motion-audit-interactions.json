@@ -1,0 +1,114 @@
+{
+  "navBefore": [
+    [
+      "书架",
+      true,
+      "1",
+      "1"
+    ],
+    [
+      "阅读器",
+      false,
+      "0",
+      "0.6 1"
+    ],
+    [
+      "生词本",
+      false,
+      "0",
+      "0.6 1"
+    ],
+    [
+      "打卡日历",
+      false,
+      "0",
+      "0.6 1"
+    ],
+    [
+      "设置",
+      false,
+      "0",
+      "0.6 1"
+    ]
+  ],
+  "navDuring": [
+    [
+      "书架",
+      false,
+      "0.423781",
+      "0.743615 1"
+    ],
+    [
+      "阅读器",
+      false,
+      "0",
+      "0.6 1"
+    ],
+    [
+      "生词本",
+      false,
+      "0",
+      "0.6 1"
+    ],
+    [
+      "打卡日历",
+      true,
+      "0.576219",
+      "0.856385 1"
+    ],
+    [
+      "设置",
+      false,
+      "0",
+      "0.6 1"
+    ]
+  ],
+  "monthMotion": {
+    "animation": "content-reveal",
+    "duration": "0.15s"
+  },
+  "selected": {
+    "note": "planted",
+    "range": "",
+    "highlight": "planted",
+    "line": "annotation-line",
+    "focus": "MAIN",
+    "y": 6024,
+    "width": 675.59375
+  },
+  "reselected": {
+    "note": "cities",
+    "range": "",
+    "highlight": "cities",
+    "line": "annotation-line",
+    "focus": "MAIN",
+    "y": 6024,
+    "width": 675.59375
+  },
+  "dock": {
+    "note": "cities",
+    "range": "",
+    "highlight": "cities",
+    "line": "none",
+    "focus": "BUTTON",
+    "y": 44,
+    "width": 675.59375
+  },
+  "typography": {
+    "translate": "0px 7px",
+    "duration": "0.2s",
+    "expanded": "true"
+  },
+  "typographyFocus": "Aa 排版",
+  "mobileNote": {
+    "size": "0px",
+    "transition": "opacity, block-size, padding-block, margin-block-start",
+    "position": "relative"
+  },
+  "mobilePdf": {
+    "width": 360,
+    "height": 800
+  },
+  "mobilePdfReturn": "核对 PDF 第 1 页",
+  "pageErrors": []
+}

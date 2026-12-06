@@ -5,6 +5,7 @@ import { articleApi, articleUrl, message } from './api';
 import { FigureOverlay, ImportFigures } from './ImportFigures';
 import { assemblePdf, editDraftText, joinsPrevious, makeDraft, manualFigure, pastedParagraphs, type DraftPage } from './import-draft';
 import { PdfView } from './PdfView';
+import { useSlidingIndicator } from './motion';
 import type { OcrResult } from './pdf';
 
 const maxOcrPages = 10;
@@ -30,6 +31,8 @@ function ocrNote(result: OcrResult) {
 
 export function ImportPage({ notify, initialMode }: { notify: (text: string) => void; initialMode: 'pdf' | 'text' }) {
   const [mode, setMode] = useState(initialMode);
+  const modes = useRef<HTMLDivElement>(null);
+  useSlidingIndicator(modes, mode);
   const [pdf, setPdf] = useState<OpenPdf>();
   const [first, setFirst] = useState(1);
   const [last, setLast] = useState(1);
@@ -92,27 +95,33 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
   }, []);
 
   async function open(file: File) {
-    if (busy) return;
+    if (busy === 'save') return;
     clearNotice('open');
     if (file.size > pdfLimit) {
       report('open', '文件超过 25 MiB，请压缩 PDF、分割文件或粘贴正文。', true);
       chooseFile.current?.focus();
       return;
     }
+    operation.current?.abort();
+    const controller = new AbortController();
+    operation.current = controller;
     setBusy('open');
+    setProgress(undefined);
     setActivity('正在读取 PDF 和页数…');
     let task: PDFDocumentLoadingTask | undefined;
+    const abortLoad = () => { void task?.destroy().catch(() => {}); };
+    controller.signal.addEventListener('abort', abortLoad, { once: true });
     try {
       const library = await import('./pdf');
-      if (!mounted.current) return;
+      controller.signal.throwIfAborted();
       const data = new Uint8Array(await file.arrayBuffer());
-      if (!mounted.current) return;
+      controller.signal.throwIfAborted();
       task = library.loadPdf(data);
       const document = await task.promise;
-      if (!mounted.current) { await task.destroy(); return; }
+      controller.signal.throwIfAborted();
       if (document.numPages > pdfPageLimit) throw new Error('这个 PDF 超过 50 页，请先分割文件或粘贴正文。');
       const metadata = await document.getMetadata().catch(() => null);
-      if (!mounted.current) { await task.destroy(); return; }
+      controller.signal.throwIfAborted();
       const fileName = file.name.replace(/\.pdf$/i, '');
       const info = metadata?.info as { Title?: unknown; Author?: unknown } | undefined;
       const metadataTitle = typeof info?.Title === 'string' ? info.Title.trim() : '';
@@ -130,18 +139,20 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
       setFocusedFigure(undefined);
       setRange({ first: 0, last: 0 });
       setTab('original');
-      setFeedback({});
+      setFeedback({ open: { text: 'PDF 已就绪。', error: false } });
       old?.release();
       void old?.task.destroy().catch(() => {});
     } catch (error) {
       void task?.destroy().catch(() => {});
-      if (mounted.current) {
+      if (!controller.signal.aborted) {
         const library = await import('./pdf').catch(() => null);
-        report('open', error instanceof Error && error.message.includes('50 页') ? error.message :
+        if (!controller.signal.aborted) report('open', error instanceof Error && error.message.includes('50 页') ? error.message :
           library?.pdfError(error) ?? '无法加载 PDF 解析器，请尝试粘贴正文。', true);
       }
     } finally {
-      if (mounted.current) {
+      controller.signal.removeEventListener('abort', abortLoad);
+      if (mounted.current && operation.current === controller) {
+        operation.current = undefined;
         restoreFocus.current = 'open';
         setBusy(undefined);
         setActivity('');
@@ -169,6 +180,7 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
         setActivity('正在提取第 ' + number + ' 页，共 ' + max + ' 页。');
         setProgress({ value: number - first, max, label: '已完成提取的页数' });
       }, controller.signal);
+      controller.signal.throwIfAborted();
       setDrafts((previous) => ({
         ...previous,
         ...Object.fromEntries(results.map((result, index) => [first + index, makeDraft(result, previous[first + index])])),
@@ -180,13 +192,16 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
       restoreFocus.current = withKeyboard ? 'editor' : 'extract';
       report('extract', '提取完成，可以逐页校对。');
     } catch (error) {
-      if (mounted.current) {
+      if (mounted.current && operation.current === controller) {
         restoreFocus.current = 'extract';
         report('extract', controller.signal.aborted ? '提取已取消，已校对的内容仍保留。' : message(error), !controller.signal.aborted);
       }
     } finally {
-      if (mounted.current) { setBusy(undefined); setActivity(''); }
-      operation.current = undefined;
+      if (mounted.current && operation.current === controller) {
+        operation.current = undefined;
+        setBusy(undefined);
+        setActivity('');
+      }
     }
   }
 
@@ -200,11 +215,12 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
     setPage(number);
   }
 
-  function startDrawing(target: string) {
-    drawTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  function startDrawing(target: string, trigger: HTMLButtonElement) {
+    drawTrigger.current = trigger;
     setDrawing(target);
     setTab('original');
     requestAnimationFrame(() => {
+      if (drawTrigger.current !== trigger) return;
       originalPanel.current?.querySelector<HTMLElement>('.figure-overlay.drawing')?.focus({ preventScroll: true });
       originalPanel.current?.querySelector('.preview-heading')?.scrollIntoView({ block: 'nearest' });
     });
@@ -213,8 +229,11 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
   function cancelDrawing() {
     setDrawing(undefined);
     const trigger = drawTrigger.current;
+    drawTrigger.current = null;
     if (trigger?.closest('.text-preview')) setTab('text');
-    requestAnimationFrame(() => trigger?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => {
+      if (!drawTrigger.current) trigger?.focus({ preventScroll: true });
+    });
   }
 
   function locateFigure(id: string) {
@@ -262,9 +281,12 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
       const { recognizePages } = await import('./pdf');
       await recognizePages(pdf.document, selectedOcrPages, controller.signal, (number, percent) => {
         if (controller.signal.aborted) return;
-        setActivity('正在识别第 ' + number + ' 页 · ' + percent + '%');
-        setProgress({ value: percent, max: 100, label: '第 ' + number + ' 页 OCR 进度' });
+        const label = '第 ' + number + ' 页 OCR 进度';
+        setActivity('正在识别第 ' + number + ' 页');
+        setProgress((previous) => ({ value: previous?.label === label ? Math.max(previous.value, percent) : percent,
+          max: 100, label }));
       }, (number, result) => {
+        if (controller.signal.aborted) return;
         if (!result?.text) {
           failures++;
           update(number, { ocrFailed: true });
@@ -278,17 +300,18 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
           });
         }
       });
+      controller.signal.throwIfAborted();
       report('ocr', failures ? failures + ' 页识别失败，可重试或编辑正文。' : 'OCR 已完成，请校对识别结果。', failures > 0);
     } catch {
-      if (mounted.current) report('ocr', controller.signal.aborted ? 'OCR 已取消，已完成页仍保留。' :
+      if (mounted.current && operation.current === controller) report('ocr', controller.signal.aborted ? 'OCR 已取消，已完成页仍保留。' :
         'OCR 引擎启动失败，请检查离线资源是否齐全，再重试或手动校对。', !controller.signal.aborted);
     } finally {
-      if (mounted.current) {
+      if (mounted.current && operation.current === controller) {
+        operation.current = undefined;
         restoreFocus.current = 'ocr';
         setBusy(undefined);
         setActivity('');
       }
-      operation.current = undefined;
     }
   }
 
@@ -354,8 +377,9 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
     const working = busy === work;
     return <div className="import-notice" data-working={working || undefined} id={'import-' + work + '-feedback'}>
       <span className="motion-status" role="status">{!result?.error && text}</span>
-      {result?.error && <span className="motion-result" role="alert">{result.text}</span>}
-      {working && progress && (work === 'extract' || work === 'ocr') && <div className="import-progress">
+      {result?.error && <span role="alert">{result.text}</span>}
+      {working && progress && work === 'ocr' && <span aria-hidden="true">{progress.value}%</span>}
+      {working && progress && (work === 'extract' || work === 'ocr') && <div key={progress.label} className="import-progress">
         <progress aria-label={progress.label} value={progress.value} max={progress.max} />
         <span aria-hidden="true" style={{ scale: `${progress.value / progress.max} 1` }} />
       </div>}
@@ -385,9 +409,10 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
       <h1>导入文章</h1>
       <a href="#shelf">返回书架</a>
     </header>
-    <div className="import-methods" aria-label="导入方式" role="group">
+    <div ref={modes} className="import-methods" aria-label="导入方式" role="group">
       <button type="button" disabled={Boolean(busy)} aria-pressed={mode === 'pdf'} onClick={() => switchMode('pdf')}>导入 PDF</button>
       <button type="button" disabled={Boolean(busy)} aria-pressed={mode === 'text'} onClick={() => switchMode('text')}>粘贴正文</button>
+      <span className="nav-line-track" aria-hidden="true"><span className="nav-line" /></span>
     </div>
 
     {mode === 'pdf' ? <>
@@ -416,8 +441,8 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
             <p className="muted">单个文件最多 25 MiB、50 页，支持提取文字及扫描页英文 OCR。</p>
           </>}
         </div>
-        <button ref={chooseFile} className={pdf ? undefined : 'primary'} type="button" disabled={Boolean(busy)}
-          onClick={() => fileInput.current?.click()}>{pdf ? '更换 PDF' : '选择 PDF'}</button>
+        <button ref={chooseFile} className={pdf ? undefined : 'primary'} type="button" disabled={busy === 'save'}
+          aria-describedby="import-open-feedback" onClick={() => fileInput.current?.click()}>{pdf ? '更换 PDF' : '选择 PDF'}</button>
         {notice('open')}
       </div>
       {pdf && <form className="import-form" onSubmit={save}>
@@ -454,7 +479,9 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
               <button type="button" aria-label="下一页" disabled={page >= previewLast} onClick={() => goToPage(page + 1)}>›</button>
             </div>
             {current && <button ref={saveButton} className="primary" type="submit" disabled={!canSave}
-              aria-describedby={feedback.save?.error ? 'import-save-feedback' : undefined}>保存并阅读</button>}
+              aria-describedby={feedback.save?.error ? 'import-save-feedback' : undefined}>
+              {busy === 'save' ? '正在保存…' : '保存并阅读'}
+            </button>}
           </div>
           {current && notice('save')}
         </div>
@@ -481,7 +508,7 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
               <h2 tabIndex={-1}>第 {page} 页原页</h2>
               {current && <div className="row figure-tools">
                 {drawing ? <button type="button" onClick={cancelDrawing}>取消框选</button> :
-                  <button type="button" disabled={Boolean(busy)} onClick={() => startDrawing('new')}>框选插图</button>}
+                  <button type="button" disabled={Boolean(busy)} onClick={(event) => startDrawing('new', event.currentTarget)}>框选插图</button>}
               </div>}
             </div>
             {drawing && <p id="crop-instructions" className="muted crop-instructions">
@@ -497,23 +524,27 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
                 <h2><label htmlFor="pdf-page-text">第 {page} 页正文</label></h2>
                 <span className={'page-flag ' + current.flag}>{current.flag === 'scan' ? '扫描页' : current.flag === 'review' ? '待校对' : '已提取'}</span>
               </div>
-              <textarea id="pdf-page-text" ref={editor} className="proof-text" lang="en" rows={12} value={current.text}
+              <textarea id="pdf-page-text" ref={editor} className="proof-text import-stage" lang="en" rows={12} value={current.text}
                 aria-describedby="pdf-page-note" readOnly={Boolean(busy)}
                 onChange={(event) => update(page, { ...editDraftText(current, event.target.value), edited: true })} />
               <p id="pdf-page-note" className={'muted page-note ' + current.flag}>{current.note}</p>
               {current.ocrFailed && <p className="muted page-note review">此页 OCR 未识别出文字，可重试或手动补录。</p>}
-              {current.ocrCandidate && <details className="ocr-candidate">
+              {current.ocrCandidate && <details key={page} className="ocr-candidate">
                 <summary>查看 OCR 候选</summary>
                 <label>OCR 候选正文 <textarea lang="en" rows={6} value={current.ocrCandidate.text} readOnly /></label>
                 <p className="muted page-note">{ocrNote(current.ocrCandidate)}</p>
                 <div className="row">
                   <button type="button" disabled={Boolean(busy)} onClick={() => {
                     const candidate = current.ocrCandidate;
-                    if (candidate) update(page, { ...editDraftText(current, candidate.text), flag: 'review',
+                    if (!candidate) return;
+                    editor.current?.focus({ preventScroll: true });
+                    update(page, { ...editDraftText(current, candidate.text), flag: 'review',
                       note: ocrNote(candidate), ocrCandidate: undefined });
                   }}>采用 OCR 候选</button>
-                  <button type="button" disabled={Boolean(busy)} onClick={() =>
-                    update(page, { ocrCandidate: undefined })}>保留校对稿</button>
+                  <button type="button" disabled={Boolean(busy)} onClick={() => {
+                    editor.current?.focus({ preventScroll: true });
+                    update(page, { ocrCandidate: undefined });
+                  }}>保留校对稿</button>
                 </div>
               </details>}
               {page > previewFirst && drafts[page - 1]?.text.trim() && current.text.trim() &&
@@ -539,7 +570,9 @@ export function ImportPage({ notify, initialMode }: { notify: (text: string) => 
         onChange={(event) => setPastedText(event.target.value)} required maxLength={1000000} readOnly={Boolean(busy)} /></label>
       <div className="paste-actions">
         <button ref={saveButton} type="submit" className="primary" disabled={Boolean(busy)}
-          aria-describedby={feedback.save?.error ? 'import-save-feedback' : undefined}>保存并阅读</button>
+          aria-describedby={feedback.save?.error ? 'import-save-feedback' : undefined}>
+          {busy === 'save' ? '正在保存…' : '保存并阅读'}
+        </button>
         {notice('save')}
       </div>
     </form>}

@@ -1,0 +1,645 @@
+{
+  "chrome": "158.0.8127.108",
+  "matrix": [
+    {
+      "name": "书架",
+      "width": 1440,
+      "theme": "light"
+    },
+    {
+      "name": "使用指南",
+      "width": 1440,
+      "theme": "light"
+    },
+    {
+      "name": "生词本",
+      "width": 1440,
+      "theme": "light"
+    },
+    {
+      "name": "打卡日历",
+      "width": 1440,
+      "theme": "light"
+    },
+    {
+      "name": "设置",
+      "width": 1440,
+      "theme": "light"
+    },
+    {
+      "name": "阅读器",
+      "width": 1440,
+      "theme": "light"
+    },
+    {
+      "name": "批注",
+      "width": 1440,
+      "theme": "light"
+    },
+    {
+      "name": "PDF 原页",
+      "width": 1440,
+      "theme": "light"
+    },
+    {
+      "name": "PDF 校对",
+      "width": 1440,
+      "theme": "light"
+    },
+    {
+      "name": "书架",
+      "width": 1024,
+      "theme": "light"
+    },
+    {
+      "name": "使用指南",
+      "width": 1024,
+      "theme": "light"
+    },
+    {
+      "name": "生词本",
+      "width": 1024,
+      "theme": "light"
+    },
+    {
+      "name": "打卡日历",
+      "width": 1024,
+      "theme": "light"
+    },
+    {
+      "name": "设置",
+      "width": 1024,
+      "theme": "light"
+    },
+    {
+      "name": "阅读器",
+      "width": 1024,
+      "theme": "light"
+    },
+    {
+      "name": "批注",
+      "width": 1024,
+      "theme": "light"
+    },
+    {
+      "name": "PDF 原页",
+      "width": 1024,
+      "theme": "light"
+    },
+    {
+      "name": "PDF 校对",
+      "width": 1024,
+      "theme": "light"
+    },
+    {
+      "name": "书架",
+      "width": 768,
+      "theme": "light"
+    },
+    {
+      "name": "使用指南",
+      "width": 768,
+      "theme": "light"
+    },
+    {
+      "name": "生词本",
+      "width": 768,
+      "theme": "light"
+    },
+    {
+      "name": "打卡日历",
+      "width": 768,
+      "theme": "light"
+    },
+    {
+      "name": "设置",
+      "width": 768,
+      "theme": "light"
+    },
+    {
+      "name": "阅读器",
+      "width": 768,
+      "theme": "light"
+    },
+    {
+      "name": "批注",
+      "width": 768,
+      "theme": "light"
+    },
+    {
+      "name": "PDF 原页",
+      "width": 768,
+      "theme": "light"
+    },
+    {
+      "name": "PDF 校对",
+      "width": 768,
+      "theme": "light"
+    },
+    {
+      "name": "书架",
+      "width": 390,
+      "theme": "light"
+    },
+    {
+      "name": "使用指南",
+      "width": 390,
+      "theme": "light"
+    },
+    {
+      "name": "生词本",
+      "width": 390,
+      "theme": "light"
+    },
+    {
+      "name": "打卡日历",
+      "width": 390,
+      "theme": "light"
+    },
+    {
+      "name": "设置",
+      "width": 390,
+      "theme": "light"
+    },
+    {
+      "name": "阅读器",
+      "width": 390,
+      "theme": "light"
+    },
+    {
+      "name": "批注",
+      "width": 390,
+      "theme": "light"
+    },
+    {
+      "name": "PDF 原页",
+      "width": 390,
+      "theme": "light"
+    },
+    {
+      "name": "PDF 校对",
+      "width": 390,
+      "theme": "light"
+    },
+    {
+      "name": "书架",
+      "width": 360,
+      "theme": "light"
+    },
+    {
+      "name": "使用指南",
+      "width": 360,
+      "theme": "light"
+    },
+    {
+      "name": "生词本",
+      "width": 360,
+      "theme": "light"
+    },
+    {
+      "name": "打卡日历",
+      "width": 360,
+      "theme": "light"
+    },
+    {
+      "name": "设置",
+      "width": 360,
+      "theme": "light"
+    },
+    {
+      "name": "阅读器",
+      "width": 360,
+      "theme": "light"
+    },
+    {
+      "name": "批注",
+      "width": 360,
+      "theme": "light"
+    },
+    {
+      "name": "PDF 原页",
+      "width": 360,
+      "theme": "light"
+    },
+    {
+      "name": "PDF 校对",
+      "width": 360,
+      "theme": "light"
+    },
+    {
+      "name": "书架",
+      "width": 320,
+      "theme": "light"
+    },
+    {
+      "name": "使用指南",
+      "width": 320,
+      "theme": "light"
+    },
+    {
+      "name": "生词本",
+      "width": 320,
+      "theme": "light"
+    },
+    {
+      "name": "打卡日历",
+      "width": 320,
+      "theme": "light"
+    },
+    {
+      "name": "设置",
+      "width": 320,
+      "theme": "light"
+    },
+    {
+      "name": "阅读器",
+      "width": 320,
+      "theme": "light"
+    },
+    {
+      "name": "批注",
+      "width": 320,
+      "theme": "light"
+    },
+    {
+      "name": "PDF 原页",
+      "width": 320,
+      "theme": "light"
+    },
+    {
+      "name": "PDF 校对",
+      "width": 320,
+      "theme": "light"
+    },
+    {
+      "name": "书架",
+      "width": 1440,
+      "theme": "dark"
+    },
+    {
+      "name": "使用指南",
+      "width": 1440,
+      "theme": "dark"
+    },
+    {
+      "name": "生词本",
+      "width": 1440,
+      "theme": "dark"
+    },
+    {
+      "name": "打卡日历",
+      "width": 1440,
+      "theme": "dark"
+    },
+    {
+      "name": "设置",
+      "width": 1440,
+      "theme": "dark"
+    },
+    {
+      "name": "阅读器",
+      "width": 1440,
+      "theme": "dark"
+    },
+    {
+      "name": "批注",
+      "width": 1440,
+      "theme": "dark"
+    },
+    {
+      "name": "PDF 原页",
+      "width": 1440,
+      "theme": "dark"
+    },
+    {
+      "name": "PDF 校对",
+      "width": 1440,
+      "theme": "dark"
+    },
+    {
+      "name": "书架",
+      "width": 1024,
+      "theme": "dark"
+    },
+    {
+      "name": "使用指南",
+      "width": 1024,
+      "theme": "dark"
+    },
+    {
+      "name": "生词本",
+      "width": 1024,
+      "theme": "dark"
+    },
+    {
+      "name": "打卡日历",
+      "width": 1024,
+      "theme": "dark"
+    },
+    {
+      "name": "设置",
+      "width": 1024,
+      "theme": "dark"
+    },
+    {
+      "name": "阅读器",
+      "width": 1024,
+      "theme": "dark"
+    },
+    {
+      "name": "批注",
+      "width": 1024,
+      "theme": "dark"
+    },
+    {
+      "name": "PDF 原页",
+      "width": 1024,
+      "theme": "dark"
+    },
+    {
+      "name": "PDF 校对",
+      "width": 1024,
+      "theme": "dark"
+    },
+    {
+      "name": "书架",
+      "width": 768,
+      "theme": "dark"
+    },
+    {
+      "name": "使用指南",
+      "width": 768,
+      "theme": "dark"
+    },
+    {
+      "name": "生词本",
+      "width": 768,
+      "theme": "dark"
+    },
+    {
+      "name": "打卡日历",
+      "width": 768,
+      "theme": "dark"
+    },
+    {
+      "name": "设置",
+      "width": 768,
+      "theme": "dark"
+    },
+    {
+      "name": "阅读器",
+      "width": 768,
+      "theme": "dark"
+    },
+    {
+      "name": "批注",
+      "width": 768,
+      "theme": "dark"
+    },
+    {
+      "name": "PDF 原页",
+      "width": 768,
+      "theme": "dark"
+    },
+    {
+      "name": "PDF 校对",
+      "width": 768,
+      "theme": "dark"
+    },
+    {
+      "name": "书架",
+      "width": 390,
+      "theme": "dark"
+    },
+    {
+      "name": "使用指南",
+      "width": 390,
+      "theme": "dark"
+    },
+    {
+      "name": "生词本",
+      "width": 390,
+      "theme": "dark"
+    },
+    {
+      "name": "打卡日历",
+      "width": 390,
+      "theme": "dark"
+    },
+    {
+      "name": "设置",
+      "width": 390,
+      "theme": "dark"
+    },
+    {
+      "name": "阅读器",
+      "width": 390,
+      "theme": "dark"
+    },
+    {
+      "name": "批注",
+      "width": 390,
+      "theme": "dark"
+    },
+    {
+      "name": "PDF 原页",
+      "width": 390,
+      "theme": "dark"
+    },
+    {
+      "name": "PDF 校对",
+      "width": 390,
+      "theme": "dark"
+    },
+    {
+      "name": "书架",
+      "width": 360,
+      "theme": "dark"
+    },
+    {
+      "name": "使用指南",
+      "width": 360,
+      "theme": "dark"
+    },
+    {
+      "name": "生词本",
+      "width": 360,
+      "theme": "dark"
+    },
+    {
+      "name": "打卡日历",
+      "width": 360,
+      "theme": "dark"
+    },
+    {
+      "name": "设置",
+      "width": 360,
+      "theme": "dark"
+    },
+    {
+      "name": "阅读器",
+      "width": 360,
+      "theme": "dark"
+    },
+    {
+      "name": "批注",
+      "width": 360,
+      "theme": "dark"
+    },
+    {
+      "name": "PDF 原页",
+      "width": 360,
+      "theme": "dark"
+    },
+    {
+      "name": "PDF 校对",
+      "width": 360,
+      "theme": "dark"
+    },
+    {
+      "name": "书架",
+      "width": 320,
+      "theme": "dark"
+    },
+    {
+      "name": "使用指南",
+      "width": 320,
+      "theme": "dark"
+    },
+    {
+      "name": "生词本",
+      "width": 320,
+      "theme": "dark"
+    },
+    {
+      "name": "打卡日历",
+      "width": 320,
+      "theme": "dark"
+    },
+    {
+      "name": "设置",
+      "width": 320,
+      "theme": "dark"
+    },
+    {
+      "name": "阅读器",
+      "width": 320,
+      "theme": "dark"
+    },
+    {
+      "name": "批注",
+      "width": 320,
+      "theme": "dark"
+    },
+    {
+      "name": "PDF 原页",
+      "width": 320,
+      "theme": "dark"
+    },
+    {
+      "name": "PDF 校对",
+      "width": 320,
+      "theme": "dark"
+    }
+  ],
+  "checks": [
+    "报头位置、路由启动与主区焦点，连续导航以最后一个地址为准，展开反向，生词搜索，键盘日期",
+    "浏览器后退恢复滚动、移动阅读键盘划词、原句高亮、PDF 焦点循环及 Esc 还焦、批注与原页快速反向、阅读区位置",
+    "减少动态效果下即时导航、即时模态关闭、焦点回到入口",
+    "月表接口失败、提示、重试恢复既有记录"
+  ],
+  "foundation": [
+    {
+      "theme": "light",
+      "enterMs": 200,
+      "exitMs": 150,
+      "focusRestored": true,
+      "reopenedDraftSurvived": true
+    },
+    {
+      "theme": "dark",
+      "enterMs": 200,
+      "exitMs": 150,
+      "focusRestored": true,
+      "reopenedDraftSurvived": true
+    },
+    {
+      "themeColorWithOverlay": true,
+      "routeUnmountDuringExit": true
+    },
+    {
+      "reducedWhileExiting": true,
+      "transitionCanceled": true,
+      "closedFormReleased": true,
+      "normal": {
+        "line": ".24s",
+        "enter": ".22s",
+        "shift": "-4px",
+        "ease": "cubic-bezier(.22, 1, .36, 1)"
+      },
+      "reduced": {
+        "line": "0s",
+        "enter": "0s",
+        "shift": "0px",
+        "ease": "cubic-bezier(.22, 1, .36, 1)"
+      },
+      "disclosureReversedAndReleased": true
+    }
+  ],
+  "performance": {
+    "windowMs": 1537.574,
+    "readerWindowMs": 947.782,
+    "frames": 303,
+    "medianGapMs": 5,
+    "p95GapMs": 5.2000000000000455,
+    "maxGapMs": 15,
+    "longTasksMs": [],
+    "unexpectedShifts": [],
+    "mainSectionMounts": [
+      "words-page",
+      "calendar-page",
+      "shelf-page",
+      "reader-page"
+    ],
+    "devtoolsEvents": {
+      "Layout": {
+        "count": 123,
+        "maxMs": 3.489,
+        "readerCount": 69,
+        "readerMaxMs": 2.071
+      },
+      "UpdateLayoutTree": {
+        "count": 389,
+        "maxMs": 1.373,
+        "readerCount": 212,
+        "readerMaxMs": 1.373
+      },
+      "Paint": {
+        "count": 376,
+        "maxMs": 1.653,
+        "readerCount": 146,
+        "readerMaxMs": 0.356
+      },
+      "RunTask": {
+        "count": 0,
+        "maxMs": 0,
+        "readerCount": 0,
+        "readerMaxMs": 0
+      }
+    },
+    "devtoolsMetricsSample": [
+      {
+        "name": "LayoutCount",
+        "value": 123
+      },
+      {
+        "name": "RecalcStyleCount",
+        "value": 390
+      },
+      {
+        "name": "JSHeapUsedSize",
+        "value": 6350988
+      }
+    ]
+  }
+}

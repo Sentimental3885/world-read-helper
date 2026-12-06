@@ -27,6 +27,11 @@ export function selectionContext(paragraph: Paragraph, { start, end }: Chosen) {
   return { sentence, sentenceEnd, source };
 }
 
+export function endOfSelectionSentence(text: string, end: number) {
+  const last = sentences.segment(text).containing(Math.max(0, end - 1));
+  return last ? Math.max(end, last.index + last.segment.trimEnd().length) : text.length;
+}
+
 export function isTerm(value: string) {
   const count = value.match(englishWords)?.length ?? 0;
   return value.length <= 180 && count > 0 && count <= 12 && (count === 1 || !/[.!?]["”’)]?$/.test(value));
@@ -40,7 +45,7 @@ export function selectionBody({ articleId, position, start, end }: Chosen): Sele
   return { articleId, position, start, end };
 }
 
-export function readSelection(body: HTMLElement, articleId: string): Chosen | null {
+export function readSelection(body: HTMLElement, articleId: string, preserveWhitespace = false): Chosen | null {
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
   const range = selection.getRangeAt(0);
@@ -60,8 +65,33 @@ export function readSelection(body: HTMLElement, articleId: string): Chosen | nu
   const endOffset = offsetInParagraph(last, range.endContainer, range.endOffset);
   const selected = Array.from(paragraph.querySelectorAll('[data-text-offset]'), (piece) => piece.textContent)
     .join('').slice(startOffset, endOffset);
-  const text = selected.trim();
+  const text = preserveWhitespace ? selected : selected.trim();
   if (!/[a-z]/i.test(text) || text.length > 4000) return null;
   const start = startOffset + selected.indexOf(text);
   return { articleId, position: Number(paragraph.dataset.position), start, end: start + text.length, text };
+}
+
+
+export function selectionRange(body: HTMLElement, selection: Pick<Selection, 'position' | 'start' | 'end'>) {
+  const paragraph = body.querySelector('[data-position="' + selection.position + '"]');
+  if (!paragraph) return;
+  const pieces = paragraph.querySelectorAll<HTMLElement>('[data-text-offset]');
+  const point = (offset: number, end: boolean): [Text, number] | undefined => {
+    for (const piece of pieces) {
+      let remaining = offset - Number(piece.dataset.textOffset);
+      if (remaining < 0) continue;
+      const walker = document.createTreeWalker(piece, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+        if (remaining < node.length || (end && remaining === node.length)) return [node, remaining];
+        remaining -= node.length;
+      }
+    }
+  };
+  const start = point(selection.start, false);
+  const end = point(selection.end, true);
+  if (!start || !end) return;
+  const range = new Range();
+  range.setStart(...start);
+  range.setEnd(...end);
+  return range;
 }

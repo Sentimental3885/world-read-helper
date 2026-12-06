@@ -1,29 +1,36 @@
-import { cloneElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react';
-import type { ArticleFigure } from '../shared/contracts';
+import { cloneElement, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react';
+import type { ArticleFigure, SavedSelection } from '../shared/contracts';
 import { AiConsentDialog } from './AiConsentDialog';
-import { ApiError, aiApi, api, articleApi, message, saveWord, type Article, type Definition, type Explanation,
+import { ApiError, aiApi, api, articleApi, message, removeWordOccurrence, saveWord, type Article, type Definition, type Explanation,
   type Preferences, type ReviewMode, type Summary } from './api';
 import { DifficultyBadge } from './DifficultyBadge';
 import { PdfCrop } from './PdfCrop';
 import { PdfView, useRemotePdf } from './PdfView';
 import { TypographyPopover } from './ReadingSettings';
-import { isTerm, isWord, readSelection, sameSelection, selectionBody, selectionContext, type Chosen } from './reader-selection';
-import { readingAnchor, useReadingProgress } from './use-reading-progress';
-import { afterMotion, afterOverlayExit, reduceMotion } from './motion';
+import { endOfSelectionSentence, isTerm, isWord, readSelection, sameSelection, selectionBody, selectionContext, selectionRange, type Chosen } from './reader-selection';
+import { useReaderMarginalia } from './reader-marginalia';
+import { paragraphAtAnchor, readingAnchor, useReadingProgress } from './use-reading-progress';
+import { afterMotion, afterOverlayExit, motionDuration, onReducedMotion, reduceMotion, setOverlayOrigin } from './motion';
 
 type Highlight = { position: number; start: number; end: number };
-type LayoutAnchor = { node: HTMLElement; top: number };
-type ConsentIntent = { mode: ReviewMode; selection: Chosen };
+type LayoutAnchor = { node: HTMLElement; top: number; scroll: number; selection?: Chosen };
+type NativeSelection = { choice: Chosen; backward: boolean };
+type ConsentIntent = { id: number; mode: ReviewMode; selection: Chosen; origin?: DOMRectReadOnly };
 type LeavingNote = { selection: Chosen; view: ReactElement<{ inert?: boolean; 'data-closing'?: boolean }> };
 
 const splitPdfQuery = '(min-width: 1080px)';
 
-function paragraphPiece(text: string, start: number, end: number, range?: Highlight, ai = false) {
+function wordKey({ position, start, end }: SavedSelection) {
+  return position + ':' + start + ':' + end;
+}
+
+function paragraphPiece(text: string, start: number, end: number, range?: Highlight, ai = false, returning = false) {
   if (!range || range.start >= end || range.end <= start) return text.slice(start, end);
   const from = Math.max(start, range.start);
   const to = Math.min(end, range.end);
   const selected = text.slice(from, to);
-  return <>{text.slice(start, from)}{ai ? <mark>{selected}</mark> : <span className="selected-text">{selected}</span>}
+  return <>{text.slice(start, from)}{ai ? <mark>{selected}</mark> :
+    <span className={returning ? 'source-return-highlight' : 'selected-text'}>{selected}</span>}
     {text.slice(to, end)}</>;
 }
 
@@ -39,11 +46,11 @@ function keepPdfFocus(event: React.KeyboardEvent<HTMLDialogElement>) {
 }
 
 type Props = {
-  article: Article; initialPosition?: number; initialPage?: number; preferences: Preferences;
+  article: Article; initialPosition?: number; initialPage?: number; initialStart?: number; initialEnd?: number; preferences: Preferences;
   savePreferences: (preferences: Preferences) => Promise<void>; notify: (text: string) => void;
 };
 
-export function Reader({ article, initialPosition, initialPage, preferences, savePreferences, notify }: Props) {
+export function Reader({ article, initialPosition, initialPage, initialStart, initialEnd, preferences, savePreferences, notify }: Props) {
   const [current, setCurrent] = useState<Summary>(article);
   const [chosen, setChosen] = useState<Chosen>();
   const [lookup, setLookup] = useState<Chosen>();
@@ -51,9 +58,10 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
   const [lookupState, setLookupState] = useState('');
   const [lookupFailed, setLookupFailed] = useState(false);
   const [leavingNote, setLeavingNote] = useState<LeavingNote>();
-  const [saving, setSaving] = useState(false);
-  const [savedSelection, setSavedSelection] = useState<Chosen>();
-  const [saveError, setSaveError] = useState<{ selection: Chosen; text: string }>();
+  const [quickInline, setQuickInline] = useState(false);
+  const savingWords = useRef(new Set<string>());
+  const [wordFeedback, setWordFeedback] = useState<Record<string, { pending?: boolean; saved?: boolean; error?: string; status?: string }>>(
+    () => Object.fromEntries((article.savedSelections ?? []).map((range) => [wordKey(range), { saved: true }])));
   const [originalOpen, setOriginalOpen] = useState(false);
   const [expandedOriginal, setExpandedOriginal] = useState(false);
   const [closingPdf, setClosingPdf] = useState(false);
@@ -68,9 +76,11 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
   const [reviewNeedsConfiguration, setReviewNeedsConfiguration] = useState(false);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [consentIntent, setConsentIntent] = useState<ConsentIntent>();
+  const consentRequestId = useRef(0);
   const [highlight, setHighlight] = useState<Highlight>();
   const [page, setPage] = useState(initialPage ?? article.firstPage ?? 1);
   const [finishing, setFinishing] = useState(false);
+  const [finishError, setFinishError] = useState('');
   const [needsPdf, setNeedsPdf] = useState(false);
   const requestPdf = useCallback(() => setNeedsPdf(true), []);
   const sourcePdf = useRemotePdf(article.kind === 'pdf' && needsPdf ?
@@ -85,7 +95,9 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
     return slots;
   }, [article.figures]);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const pageFlash = useRef<Animation | undefined>(undefined);
   const pdfDialog = useRef<HTMLDialogElement>(null);
+  const cancelPdfExit = useRef<() => void>(undefined);
   const pdfClose = useRef<HTMLButtonElement>(null);
   const pdfModalClose = useRef<HTMLButtonElement>(null);
   const pdfDock = useRef<HTMLElement>(null);
@@ -97,6 +109,9 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
   const pdfTrigger = useRef<HTMLElement | null>(null);
   const restorePdfFocus = useRef(false);
   const noteHeading = useRef<HTMLHeadingElement>(null);
+  const connector = useRef<SVGSVGElement>(null);
+  const nativeSelection = useRef<NativeSelection | undefined>(undefined);
+  const noteLayoutFocus = useRef<HTMLElement | undefined>(undefined);
   const focusNote = useRef(false);
   const noteTrigger = useRef<HTMLElement | null>(null);
   const ready = useRef(false);
@@ -113,8 +128,19 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
   const activeNote = reviewInput ?? lookup;
   const shownNote = activeNote ?? leavingNote?.selection;
   const inlineNote = !splitPdf || originalOpen || closingDock;
+  const customHighlight = typeof Highlight === 'function' && Boolean(CSS.highlights);
+  const sourceRange = useMemo(() => {
+    if (initialPosition === undefined || initialStart === undefined || initialEnd === undefined) return;
+    const paragraph = article.paragraphs[initialPosition];
+    if (!paragraph || initialEnd > paragraph.text.length) return;
+    const { sentence, sentenceEnd } = selectionContext(paragraph, {
+      articleId: article.id, position: initialPosition, start: initialStart, end: initialEnd,
+      text: paragraph.text.slice(initialStart, initialEnd),
+    });
+    return { position: initialPosition, start: sentence && sentenceEnd !== undefined ? sentenceEnd - sentence.length : initialStart,
+      end: sentenceEnd ?? initialEnd };
+  }, [article, initialPosition, initialStart, initialEnd]);
   const modalOriginal = originalOpen && (!splitPdf || expandedOriginal);
-  const saved = Boolean(activeNote && sameSelection(savedSelection, activeNote));
   const pageIndex = useMemo(() => {
     const entries = new Map<number, number>();
     article.paragraphs.forEach((paragraph, position) => {
@@ -141,15 +167,20 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
     const go = () => {
       if (position === null || (position === 0 && initialPosition === undefined)) window.scrollTo(0, 0);
       else {
-        const target = bodyRef.current?.querySelector('[data-position="' + position + '"]');
-        if (target) window.scrollBy(0, target.getBoundingClientRect().top - readingAnchor());
+        const target = bodyRef.current?.querySelector<HTMLElement>('[data-position="' + position + '"]');
+        if (!target) return;
+        const source = target.querySelector('.source-return-highlight');
+        window.scrollBy(0, (source ?? target).getBoundingClientRect().top - readingAnchor());
       }
     };
+    if (initialPosition !== undefined && !initialPage) {
+      bodyRef.current?.querySelector<HTMLElement>('[data-position="' + initialPosition + '"]')?.focus({ preventScroll: true });
+    }
     go();
     const restoredScroll = window.scrollY;
     let active = true;
     const frame = requestAnimationFrame(() => { ready.current = true; });
-    if (position && document.fonts.status === 'loading') {
+    if ((position || initialPosition !== undefined) && document.fonts.status === 'loading') {
       void document.fonts.ready.then(() => {
         if (active && Math.abs(window.scrollY - restoredScroll) < 2) go();
       });
@@ -157,16 +188,53 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
     return () => { active = false; cancelAnimationFrame(frame); ready.current = false; };
   }, [article, firstPage, initialPage, initialPosition, lastPage]);
 
+
   useLayoutEffect(() => {
-    if (!anchor.current) return;
-    const { node, top } = anchor.current;
+    const body = bodyRef.current;
+    const pinned = anchor.current;
+    const preserved = nativeSelection.current;
+    const focused = noteLayoutFocus.current;
     anchor.current = null;
-    window.scrollBy(0, node.getBoundingClientRect().top - top);
-  }, [preferences.size, preferences.leading, originalOpen, closingDock, splitPdf, shownNote]);
+    nativeSelection.current = undefined;
+    noteLayoutFocus.current = undefined;
+    if (!body) return;
+    if (preserved && !sameSelection(readSelection(body, article.id, true) ?? undefined, preserved.choice)) {
+      const range = selectionRange(body, preserved.choice);
+      const native = getSelection();
+      if (range && native) {
+        if (preserved.backward) native.setBaseAndExtent(range.endContainer, range.endOffset, range.startContainer, range.startOffset);
+        else native.setBaseAndExtent(range.startContainer, range.startOffset, range.endContainer, range.endOffset);
+      }
+    }
+    if (focused && !focused.isConnected && document.activeElement === document.body) {
+      const heading = noteHeading.current;
+      const replacement = Array.from(heading?.closest('.reader-annotation:not([inert])')
+        ?.querySelectorAll<HTMLElement>('button, a, [tabindex]') ?? []).find((item) =>
+          item.tagName === focused.tagName && item.getAttribute('aria-label') === focused.getAttribute('aria-label') &&
+          item.textContent === focused.textContent);
+      (replacement ?? heading)?.focus({ preventScroll: true });
+    }
+    if (!pinned?.node.isConnected || Math.abs(window.scrollY - pinned.scroll) > 2) return;
+    const top = (pinned.selection && selectionRange(body, pinned.selection)?.getClientRects()[0]?.top) ??
+      pinned.node.getBoundingClientRect().top;
+    const delta = top - pinned.top;
+    if (Math.abs(delta) > 1) window.scrollBy(0, delta);
+  }, [article.id, preferences.size, preferences.leading, originalOpen, closingDock, inlineNote, shownNote, highlight]);
+
+  useLayoutEffect(() => {
+    if (!customHighlight || !bodyRef.current || !activeNote || highlight) return;
+    const range = selectionRange(bodyRef.current, activeNote);
+    if (!range) return;
+    CSS.highlights.set('reader-lookup', new Highlight(range));
+    return () => { CSS.highlights.delete('reader-lookup'); };
+  }, [activeNote, customHighlight, highlight, inlineNote]);
+
+  useReaderMarginalia({ body: bodyRef, heading: noteHeading, svg: connector,
+    selection: shownNote, closing: Boolean(!activeNote && leavingNote), inline: inlineNote });
 
   useEffect(() => {
     const query = matchMedia(splitPdfQuery);
-    const change = () => setSplitPdf(query.matches);
+    const change = () => { pinLayout(); setSplitPdf(query.matches); };
     query.addEventListener('change', change);
     return () => query.removeEventListener('change', change);
   }, []);
@@ -175,8 +243,12 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
     if (!modalOriginal && pdfDialog.current?.open) pdfDialog.current.close();
     if (originalOpen) {
       if (modalOriginal && !pdfDialog.current?.open) {
+        cancelPdfExit.current?.();
         pdfReadingScroll.current = window.scrollY;
-        pdfDialog.current?.showModal();
+        const panel = pdfDialog.current;
+        panel?.showModal();
+        if (panel) setOverlayOrigin(panel, expandedOriginal ? pdfExpand.current?.getBoundingClientRect() : undefined);
+        setClosingPdf(false);
       }
       const returning = returnToPreview.current && !modalOriginal;
       (returning ? pdfExpand.current ?? pdfClose.current : modalOriginal ? pdfModalClose.current : pdfClose.current)
@@ -184,13 +256,16 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
       if (returning) returnToPreview.current = false;
     } else if (restorePdfFocus.current) {
       restorePdfFocus.current = false;
-      (pdfTrigger.current?.isConnected ? pdfTrigger.current : bodyRef.current)?.focus({ preventScroll: true });
+      const trigger = pdfTrigger.current;
+      const alternate = trigger?.dataset.pdfSource && Array.from(document.querySelectorAll<HTMLElement>('.reader-annotation:not([inert]) [data-pdf-source]'))
+        .find((button) => button.dataset.pdfSource === trigger.dataset.pdfSource);
+      (trigger?.isConnected && !trigger.closest('[inert]') ? trigger : alternate || bodyRef.current)?.focus({ preventScroll: true });
     }
     if (pdfReadingScroll.current !== undefined) {
       window.scrollTo(0, pdfReadingScroll.current);
       if (!modalOriginal) pdfReadingScroll.current = undefined;
     }
-  }, [originalOpen, modalOriginal]);
+  }, [expandedOriginal, originalOpen, modalOriginal]);
 
   useLayoutEffect(() => {
     const viewport = pdfViewport.current;
@@ -207,34 +282,23 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
   useLayoutEffect(() => {
     if (!leavingNote) return;
     const note = noteHeading.current?.closest('.reader-annotation') ?? null;
-    afterMotion(note, () => setLeavingNote((value) => value === leavingNote ? undefined : value));
+    return afterMotion(note, () => {
+      pinLayout();
+      setLeavingNote((value) => value === leavingNote ? undefined : value);
+    });
   }, [leavingNote]);
 
   useLayoutEffect(() => {
     if (!closingDock) return;
-    let active = true;
-    afterMotion(pdfDock.current, () => {
-      if (!active) return;
+    return afterMotion(pdfDock.current, () => {
       pinLayout();
       setClosingDock(false);
     });
-    return () => { active = false; };
   }, [closingDock]);
 
   useLayoutEffect(() => {
     const heading = noteHeading.current;
-    const paragraph = heading?.closest<HTMLElement>('.annotated-paragraph');
-    const selected = paragraph?.querySelector('.selected-text, mark');
-    if (!heading || !paragraph || !selected) return;
-    function alignConnector() {
-      if (!paragraph || !selected) return;
-      const line = selected.getClientRects()[0];
-      if (line) paragraph.style.setProperty('--note-top', Math.max(0, line.top + line.height / 2 - paragraph.getBoundingClientRect().top - 17) + 'px');
-    }
-    alignConnector();
-    const observer = new ResizeObserver(alignConnector);
-    observer.observe(paragraph);
-    if (!focusNote.current) return () => observer.disconnect();
+    if (!heading || !focusNote.current) return;
     focusNote.current = false;
     heading.focus({ preventScroll: true });
     const rect = heading.getBoundingClientRect();
@@ -242,8 +306,7 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
     if (rect.top < toolbarBottom + 8 || rect.bottom > innerHeight - 64) {
       window.scrollBy(0, rect.top - Math.max(readingAnchor(), toolbarBottom + 12));
     }
-    return () => observer.disconnect();
-  }, [activeNote, reviewInput, reviewMode, reviewBusy, highlight, inlineNote, preferences.size, preferences.leading]);
+  }, [activeNote, reviewInput, reviewMode, inlineNote]);
 
   useEffect(() => {
     if (article.kind !== 'pdf') return;
@@ -268,17 +331,49 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
     };
   }, [article.kind, firstPage, pageIndex]);
 
-  useEffect(() => () => {
-    lookupAbort.current?.abort();
-    reviewAbort.current?.abort();
+  useEffect(() => {
+    const stopFlash = () => {
+      pageFlash.current?.cancel();
+      pageFlash.current = undefined;
+    };
+    const stopWatching = onReducedMotion(stopFlash);
+    return () => {
+      stopWatching();
+      stopFlash();
+      cancelPdfExit.current?.();
+      lookupAbort.current?.abort();
+      reviewAbort.current?.abort();
+    };
   }, []);
 
-  function pinLayout() {
-    const node = [...(bodyRef.current?.querySelectorAll<HTMLElement>('[data-position]') ?? [])].find((item) => {
-      const rect = item.getBoundingClientRect();
-      return rect.bottom >= 96 && rect.top < window.innerHeight;
-    });
-    if (node) anchor.current = { node, top: node.getBoundingClientRect().top };
+
+  function pinLayout(choice?: Chosen) {
+    const body = bodyRef.current;
+    if (!body) return;
+    const focused = document.activeElement;
+    noteLayoutFocus.current = focused instanceof HTMLElement && focused.closest('.reader-annotation:not([inert])')
+      ? focused : undefined;
+    const native = getSelection();
+    const preserved = readSelection(body, article.id, true);
+    if (native && preserved && native.rangeCount) {
+      const range = native.getRangeAt(0);
+      nativeSelection.current = {
+        choice: preserved,
+        backward: native.anchorNode === range.endContainer && native.anchorOffset === range.endOffset,
+      };
+    }
+    if (choice) {
+      const line = selectionRange(body, choice)?.getClientRects()[0];
+      const node = body.querySelector<HTMLElement>('[data-position="' + choice.position + '"]');
+      if (node && line && line.bottom > 64 && line.top < window.innerHeight) {
+        anchor.current = { node, top: line.top, scroll: window.scrollY, selection: choice };
+        return;
+      }
+    }
+    const node = paragraphAtAnchor(body.querySelectorAll<HTMLElement>('[data-position]'), 96);
+    if (!node) return;
+    const top = node.getBoundingClientRect().top;
+    if (top < window.innerHeight) anchor.current = { node, top, scroll: window.scrollY };
   }
 
   function remember() {
@@ -315,10 +410,24 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
       });
   }
 
+  function changesInlineAnchor(selection: Chosen) {
+    if (!inlineNote || !shownNote) return false;
+    if (shownNote.position !== selection.position) return true;
+    const { text } = article.paragraphs[selection.position];
+    return endOfSelectionSentence(text, shownNote.end) !== endOfSelectionSentence(text, selection.end);
+  }
+
   function selectForLookup(selection: Chosen, trigger?: HTMLElement) {
+    if (!reviewInput && sameSelection(pointerLookup.current, selection)) {
+      if (trigger) { noteTrigger.current = trigger; noteHeading.current?.focus({ preventScroll: true }); }
+      return;
+    }
+    pinLayout(selection);
+    setQuickInline(changesInlineAnchor(selection));
     setLeavingNote(undefined);
     reviewAbort.current?.abort();
     setReviewInput(undefined);
+    setConsentIntent(undefined);
     setHighlight(undefined);
     if (trigger) {
       noteTrigger.current = trigger;
@@ -327,17 +436,20 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
     showDefinition(selection);
   }
 
+
+  const lookupTouchSelection = useEffectEvent(() => {
+    if (ignoreSelection.current) return;
+    const next = remember();
+    if (next && !sameSelection(pointerLookup.current, next)) selectForLookup(next);
+  });
+
   useEffect(() => {
-    if (!bodyRef.current) return;
+    const touch = matchMedia('(pointer: coarse)');
     let timer = 0;
     const changed = () => {
+      if (!touch.matches) return;
       clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        if (ignoreSelection.current) return;
-        const next = remember();
-        if (next && !sameSelection(pointerLookup.current, next) &&
-          window.matchMedia('(pointer: coarse)').matches) selectForLookup(next);
-      }, 250);
+      timer = window.setTimeout(lookupTouchSelection, 250);
     };
     document.addEventListener('selectionchange', changed);
     return () => { document.removeEventListener('selectionchange', changed); clearTimeout(timer); };
@@ -350,15 +462,16 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
   }
 
   function closeLookup(animate = true) {
+    pinLayout(activeNote);
     lookupAbort.current?.abort();
     if (document.activeElement?.closest('.reader-annotation')) {
       const paragraph = bodyRef.current?.querySelector<HTMLElement>('[data-position="' + activeNote?.position + '"]');
       const target = noteTrigger.current?.isConnected ? noteTrigger.current : paragraph ?? bodyRef.current;
       target?.focus({ preventScroll: true });
-      const selected = paragraph?.querySelector('.selected-text, mark');
+      const selected = activeNote && bodyRef.current && selectionRange(bodyRef.current, activeNote)?.getClientRects()[0];
       const limit = document.querySelector('.reader-controls')?.getBoundingClientRect().bottom ?? 0;
-      if (selected && selected.getBoundingClientRect().top < limit) {
-        window.scrollBy(0, selected.getBoundingClientRect().top - readingAnchor());
+      if (selected && selected.top < limit) {
+        window.scrollBy(0, selected.top - readingAnchor());
       }
     }
     if (animate && activeNote && !reduceMotion()) setLeavingNote({ selection: activeNote, view: annotation(activeNote) });
@@ -369,6 +482,7 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
   }
 
   function closeReview() {
+    pinLayout(activeNote);
     reviewAbort.current?.abort();
     setReviewInput(undefined);
     setHighlight(undefined);
@@ -376,15 +490,24 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
     else closeLookup();
   }
 
-  async function addWord() {
-    if (!activeNote || saving || saved) return;
-    setSaving(true);
-    setSaveError(undefined);
+  async function toggleSavedWord(selection: Chosen) {
+    const key = wordKey(selection);
+    if (savingWords.current.has(key)) return;
+    const saved = Boolean(wordFeedback[key]?.saved);
+    savingWords.current.add(key);
+    setWordFeedback((previous) => ({ ...previous, [key]: { saved, pending: true,
+      status: saved ? '正在取消收藏…' : '正在收藏…' } }));
     try {
-      await saveWord(selectionBody(activeNote));
-      setSavedSelection(activeNote);
-    } catch (error) { setSaveError({ selection: activeNote, text: message(error) }); }
-    finally { setSaving(false); }
+      const update = saved ? removeWordOccurrence : saveWord;
+      await update(selectionBody(selection));
+      setWordFeedback((previous) => ({ ...previous, [key]: {
+        saved: !saved, status: saved ? '已取消收藏。' : '已收藏到生词本。',
+      } }));
+    } catch (error) {
+      setWordFeedback((previous) => ({ ...previous, [key]: { saved, error: message(error) } }));
+    } finally {
+      savingWords.current.delete(key);
+    }
   }
 
   function openOriginal(sourcePage: number, trigger: HTMLElement) {
@@ -423,7 +546,7 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
     if (!dialog?.open) return;
     dialog.close();
     setClosingPdf(true);
-    afterOverlayExit(dialog, () => setClosingPdf(false));
+    cancelPdfExit.current = afterOverlayExit(dialog, () => setClosingPdf(false));
   }
 
   function changeZoom(next: number) {
@@ -452,11 +575,14 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
     });
   }
 
-  async function explain(mode: ReviewMode, selection: Chosen) {
+  async function explain(mode: ReviewMode, selection: Chosen, trigger?: HTMLElement) {
+    const origin = (trigger ?? noteHeading.current)?.getBoundingClientRect();
     reviewAbort.current?.abort();
     const controller = new AbortController();
     reviewAbort.current = controller;
     if (lookup && !sameSelection(lookup, selection)) closeLookup(false);
+    pinLayout(selection);
+    setQuickInline(changesInlineAnchor(selection));
     setLeavingNote(undefined);
     focusNote.current = true;
     setHighlight(undefined);
@@ -477,7 +603,7 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
         setReviewState(message(error));
         if (error instanceof ApiError && error.code === 'AI_CONSENT_REQUIRED') {
           setReviewRetry(true);
-          setConsentIntent({ mode, selection });
+          setConsentIntent({ id: ++consentRequestId.current, mode, selection, origin });
         } else {
           const missing = error instanceof ApiError && error.code === 'AI_UNCONFIGURED';
           setReviewNeedsConfiguration(missing);
@@ -507,11 +633,11 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
   async function finish() {
     if (finishing || current.completedOn) return;
     setFinishing(true);
+    setFinishError('');
     try {
       const result = await articleApi.finish(article.id);
       setCurrent((previous) => ({ ...previous, completedOn: result.completedOn, progress: 100 }));
-      notify('已打卡 · ' + result.completedOn);
-    } catch (error) { notify(message(error)); }
+    } catch (error) { setFinishError(message(error)); }
     finally { setFinishing(false); }
   }
 
@@ -520,11 +646,13 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
     if (!marker) return;
     marker.focus({ preventScroll: true });
     window.scrollBy(0, marker.getBoundingClientRect().top - readingAnchor());
-    if (!reduceMotion()) {
+    pageFlash.current?.cancel();
+    if (!reduceMotion() && typeof marker.animate === 'function') {
       const tokens = getComputedStyle(document.documentElement);
-      marker.animate([{ backgroundColor: tokens.getPropertyValue('--wash').trim() }, { backgroundColor: 'transparent' }], {
-        duration: parseFloat(tokens.getPropertyValue('--motion-moderate')),
-      });
+      const duration = motionDuration(tokens, '--motion-moderate');
+      if (duration) pageFlash.current = marker.animate([
+        { backgroundColor: tokens.getPropertyValue('--wash').trim() }, { backgroundColor: 'transparent' },
+      ], { duration });
     }
     setReadingPage(sourcePage);
   }
@@ -567,15 +695,16 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
   function annotation(selection: Chosen) {
     const { sentence, sentenceEnd, source } = selectionContext(article.paragraphs[selection.position], selection);
     const displayText = selection.text.length > 110 ? selection.text.slice(0, 110) + '…' : selection.text;
-    const savedError = saveError && sameSelection(saveError.selection, selection) ? saveError.text : '';
+    const { pending: saving, saved, error: savedError, status: savedStatus } = wordFeedback[wordKey(selection)] ?? {};
     const originalSentence = (reviewInput && review?.sentence) || sentence;
     const sentenceStart = sentence && sentenceEnd !== undefined ? sentenceEnd - sentence.length : undefined;
     const originalQuote = originalSentence === sentence && sentenceStart !== undefined && sentenceEnd !== undefined
       ? paragraphPiece(article.paragraphs[selection.position].text, sentenceStart, sentenceEnd, selection, true)
       : originalSentence;
-    return <aside key={selection.position + ':' + selection.start + ':' + selection.end}
+    return <aside key="reader-note"
       className={'reader-annotation ' + (reviewInput ? 'ai' : 'lookup')} lang="zh-CN"
-      aria-label={reviewInput ? 'AI 解释' : '划词释义'}>
+      aria-label={reviewInput ? 'AI 解释' : '划词释义'} data-quick={inlineNote && quickInline || undefined}>
+      <div className="note-content">
       <div className="row note-label">
         <span>{reviewInput ? reviewMode === 'context' ? 'AI 语境释义' : '长难句解析' : '页边批注'}</span>
         <button onClick={() => { if (reviewInput) closeReview(); else closeLookup(); }}
@@ -583,8 +712,10 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
       </div>
       <h2 id="reader-note-heading" ref={noteHeading} tabIndex={-1} lang="en"><strong>{displayText}</strong></h2>
       {reviewInput ? <>
-        <p className="motion-status" role={reviewState && !reviewBusy ? 'alert' : 'status'} hidden={!reviewState}>{reviewState}</p>
-        {reviewState && !reviewBusy && reviewRetry && <button className="retry" onClick={() => void explain(reviewMode, reviewInput)}>重试</button>}
+        <p className="screen-reader-only" role="status">{reviewBusy ? reviewState : review ? 'AI 解释已就绪。' : ''}</p>
+        {reviewState && <p className="motion-status" role={reviewBusy ? undefined : 'alert'}
+          aria-hidden={reviewBusy || undefined}>{reviewState}</p>}
+        {reviewState && !reviewBusy && reviewRetry && <button className="retry" onClick={(event) => void explain(reviewMode, reviewInput, event.currentTarget)}>重试</button>}
         {reviewNeedsConfiguration && <a className="button" href="#settings?section=ai">前往 AI 接入设置</a>}
         {review && <div className="motion-result">
           {review.cached && <p className="muted">来自本机缓存</p>}
@@ -592,6 +723,7 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
             <><p><strong>句子主干</strong> {review.core}</p><p><strong>参考译文</strong> {review.translation}</p></>}
           <div className="review-parts">
             {review.parts.map((part, index) => <button key={index} aria-pressed={highlight?.start === part.start && highlight?.end === part.end} onClick={() => {
+              pinLayout();
               setHighlight({ position: selection.position, start: part.start, end: part.end });
               const paragraph = bodyRef.current?.querySelector('[data-position="' + selection.position + '"]');
               if (paragraph) window.scrollBy(0, paragraph.getBoundingClientRect().top - readingAnchor());
@@ -615,24 +747,33 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
       </div>}
       {source && <div className="row note-source">
         <span>原版出处</span>
-        {Array.from(new Set(source)).map((sourcePage) => <button key={sourcePage}
+        {Array.from(new Set(source)).map((sourcePage) => <button key={sourcePage} data-pdf-source={sourcePage}
           onClick={(event) => openOriginal(sourcePage, event.currentTarget)}>核对 PDF 第 {sourcePage} 页</button>)}
         {source[1] > source[0] + 1 && <span>所选段落跨原版第 {source[0]}–{source[1]} 页</span>}
       </div>}
       <div className="row note-actions">
-        {isTerm(selection.text) && <button data-confirmed={saved || undefined} aria-disabled={saving || saved} onClick={() => void addWord()}>
-          {saved ? '已收藏' : saving ? '正在收藏…' : '收藏到生词本'}
+        {isTerm(selection.text) && <button type="button" className="bookmark-button" aria-pressed={Boolean(saved)}
+          aria-disabled={saving || undefined} aria-describedby={savedError ? 'reader-save-error' : undefined}
+          data-pending={saving || undefined} title={saved ? '取消收藏' : undefined} onClick={() => void toggleSavedWord(selection)}>
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16">
+            <path d="M4 2.5h8v11l-4-2.7-4 2.7z" />
+          </svg>
+          <span className="bookmark-label">
+            <span aria-hidden={Boolean(saved)}>{!saved && savedError ? '重试收藏' : '收藏原句'}</span>
+            <span aria-hidden={!saved}>{saved && savedError ? '重试取消' : '已收藏'}</span>
+          </span>
         </button>}
         {!reviewInput && <>
-          {isTerm(selection.text) && <button onClick={() => void explain('context', selection)}>解释这句里的意思</button>}
-          <button onClick={() => void explain('syntax', selection)}>解析这个句子</button>
+          {isTerm(selection.text) && <button onClick={(event) => void explain('context', selection, event.currentTarget)}>解释这句里的意思</button>}
+          <button onClick={(event) => void explain('syntax', selection, event.currentTarget)}>解析这个句子</button>
         </>}
         <button className="quiet" onClick={() => { setReviewInput(undefined); setHighlight(undefined); reviewAbort.current?.abort(); closeLookup(); }}>
           继续阅读
         </button>
       </div>
-      <span className="screen-reader-only" role="status">{saved ? '已收藏到生词本。' : ''}</span>
-      {savedError && <p className="note-error" role="alert">{savedError}</p>}
+      <span className="screen-reader-only" role="status">{savedStatus}</span>
+      {savedError && <p id="reader-save-error" className="note-error" role="alert">{savedError}</p>}
+      </div>
     </aside>;
   }
 
@@ -669,7 +810,7 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
             <button onClick={(event) => { const choice = remember() ?? chosenRef.current; if (choice) selectForLookup(choice, event.currentTarget); }}>查所选内容</button>
             <button onClick={(event) => {
               const choice = remember() ?? chosenRef.current;
-              if (choice) { noteTrigger.current = event.currentTarget; void explain('syntax', choice); }
+              if (choice) { noteTrigger.current = event.currentTarget; void explain('syntax', choice, event.currentTarget); }
             }}>解析所选句</button>
           </>}
         </div>
@@ -677,7 +818,6 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
           onPointerDown={(event) => {
             if ((event.target as Element).closest('[data-text-offset]')) {
               ignoreSelection.current = false;
-              pointerLookup.current = undefined;
             }
           }}
           onPointerUp={chooseFromBody} onKeyUp={(event) => { if (event.shiftKey) remember(); }}>
@@ -686,19 +826,20 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
             const note = shownNote?.position === index ? shownNote : undefined;
             const selected = activeNote?.position === index ? activeNote : undefined;
             const part = highlight?.position === index ? highlight : undefined;
-            const range = part ?? selected;
+            const returned = !selected && !part && sourceRange?.position === index ? sourceRange : undefined;
+            const range = part ?? (customHighlight ? undefined : selected) ?? returned;
             const breakAt = note && inlineNote ?
-              selectionContext(paragraph, note).sentenceEnd ?? paragraph.text.length : paragraph.text.length;
+              endOfSelectionSentence(paragraph.text, note.end) : paragraph.text.length;
             const pages = pageIndex.filter((entry) => entry.position === index);
             return <div className="paragraph-wrap" key={index}>
               {pages.length > 0 && <div className="page-links" lang="zh-CN">
                 {pages.map(({ page: sourcePage }) => <button key={sourcePage} data-source-page={sourcePage}
                   className="page-link" onClick={(event) => openOriginal(sourcePage, event.currentTarget)}>原版第 {sourcePage} 页</button>)}
               </div>}
-              <div className={'annotated-paragraph' + (note ? ' has-note' : '')} data-position={index} tabIndex={-1}>
-                <p data-text-offset={0}>{paragraphPiece(paragraph.text, 0, breakAt, range, Boolean(part))}</p>
-                {selected ? annotation(selected) : note && leavingNote ?
-                  cloneElement(leavingNote.view, { inert: true, 'data-closing': true }) : null}
+              <div className={'annotated-paragraph' + (note ? ' has-note' : '')} data-position={index} data-return-target={initialPosition === index && !sourceRange || undefined} tabIndex={-1}>
+                <p data-text-offset={0}>{paragraphPiece(paragraph.text, 0, breakAt, range, Boolean(part), Boolean(returned))}</p>
+                {inlineNote && (selected ? cloneElement(annotation(selected), { key: breakAt }) : note && leavingNote ?
+                  cloneElement(leavingNote.view, { key: breakAt, inert: true, 'data-closing': true }) : null)}
                 {breakAt < paragraph.text.length &&
                   <p className="paragraph-continuation" data-text-offset={breakAt}>
                     {paragraphPiece(paragraph.text, breakAt, paragraph.text.length, range, Boolean(part))}
@@ -708,20 +849,29 @@ export function Reader({ article, initialPosition, initialPage, preferences, sav
             </div>;
           })}
         </div>
+        <svg ref={connector} className="reader-connector" aria-hidden="true"><path pathLength={1} /></svg>
+        {!inlineNote && (activeNote ? annotation(activeNote) : leavingNote ?
+          cloneElement(leavingNote.view, { inert: true, 'data-closing': true }) : null)}
         <div className="row article-end">
           {current.completedOn && <a href={'#calendar?day=' + current.completedOn}>查看 {current.completedOn} 的打卡</a>}
           <button className="primary" data-confirmed={Boolean(current.completedOn) || undefined}
-            aria-disabled={finishing || Boolean(current.completedOn)} onClick={() => void finish()}>
-            {current.completedOn ? '已读完并打卡' : finishing ? '正在打卡…' : '读完并打卡'}
+            aria-disabled={finishing || Boolean(current.completedOn)} aria-describedby={finishError ? 'reader-finish-error' : undefined}
+            onClick={() => void finish()}>
+            {current.completedOn ? '已读完并打卡' : finishing ? '正在打卡…' : finishError ? '重试打卡' : '读完并打卡'}
           </button>
+          <span className="screen-reader-only" role="status">
+            {current.completedOn ? '已打卡 · ' + current.completedOn : finishing ? '正在打卡…' : ''}
+          </span>
+          {finishError && <p id="reader-finish-error" className="note-error" role="alert">{finishError}</p>}
         </div>
       </article>
-      {splitPdf && (originalOpen && !modalOriginal || closingDock) && pdfPanel(false)}
+      {splitPdf && (originalOpen || closingDock) && pdfPanel(false)}
     </div>
     {article.kind === 'pdf' && <dialog ref={pdfDialog} className={'reader-pdf-dialog' + (splitPdf ? ' expanded-pdf' : '')}
-      aria-labelledby="reader-pdf-title" onKeyDown={keepPdfFocus}
+      aria-labelledby="reader-pdf-title" inert={!modalOriginal} aria-hidden={modalOriginal ? undefined : true} onKeyDown={keepPdfFocus}
       onCancel={(event) => { event.preventDefault(); closePdfView(); }}>{(modalOriginal || closingPdf) && pdfPanel(true)}</dialog>}
-    {consentIntent && <AiConsentDialog onClose={() => setConsentIntent(undefined)}
+    {consentIntent && <AiConsentDialog requestId={consentIntent.id} origin={consentIntent.origin}
+      onClose={() => setConsentIntent((active) => active === consentIntent ? undefined : active)}
       onContinue={() => { void explain(consentIntent.mode, consentIntent.selection); }} />}
   </section>;
 }

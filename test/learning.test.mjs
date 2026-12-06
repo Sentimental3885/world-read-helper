@@ -109,6 +109,11 @@ test('从旧版学习库迁移，跨页段落和选区保留准确原页', (t) =
     assert.equal(legacy.selectionStart, null);
     assert.equal(legacy.selectionEnd, null);
     assert.match(legacy.sentence, /cities planted trees/);
+    const legacyRange = { position: 0, start: 4, end: 10 };
+    assert.deepEqual(store.article(oldId).savedSelections, [legacyRange]);
+    store.removeOccurrence({ articleId: oldId, ...legacyRange });
+    assert.deepEqual(store.article(oldId).savedSelections, []);
+    assert.deepEqual(store.listWords(), []);
     const opening = 'They walked';
     const sentence = opening + ' toward the library after class.';
     const pdf = { first: 1, last: 2, total: 2, data: Buffer.from('%PDF-1.4\nfixture').toString('base64') };
@@ -131,7 +136,7 @@ test('从旧版学习库迁移，跨页段落和选区保留准确原页', (t) =
   } finally { store.close(); }
 });
 
-test('跨页句内重复词分别保存出处，重试同一选区不产生重复记录', (t) => {
+test('跨页句内重复词分别收藏，撤销只移除当前选区', (t) => {
   const store = createStore({ path: ':memory:', dictionaryPath });
   t.after(() => store.close());
   const opening = 'They cut costs, then they ';
@@ -145,6 +150,17 @@ test('跨页句内重复词分别保存出处，重试同一选区不产生重�
   const [word] = store.listWords();
   assert.deepEqual(word.occurrences.map(({ firstPage, lastPage, selectionStart, selectionEnd }) =>
     [firstPage, lastPage, text.slice(selectionStart, selectionEnd)]), [[2, 2, 'cut'], [1, 1, 'cut']]);
+  const first = { position: 0, start: text.indexOf('cut'), end: text.indexOf('cut') + 3 };
+  const second = { position: 0, start: text.lastIndexOf('cut'), end: text.lastIndexOf('cut') + 3 };
+  assert.equal(store.article(id).savedSelections.length, 2);
+  store.setMastery(word.term, '已掌握');
+  store.removeOccurrence({ articleId: id, ...first });
+  store.removeOccurrence({ articleId: id, ...first });
+  assert.deepEqual(store.article(id).savedSelections, [second]);
+  assert.equal(store.listWords()[0].mastery, '已掌握');
+  assert.equal(store.listWords()[0].occurrences[0].firstPage, 2);
+  store.removeOccurrence({ articleId: id, ...second });
+  assert.deepEqual(store.listWords(), []);
 });
 
 test('难度样本分档，词频不足与短文本有明确依据', () => {

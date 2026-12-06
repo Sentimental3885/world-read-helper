@@ -46,6 +46,7 @@ export const articleApi = {
 };
 
 export const saveWord = (body: Selection) => request('/words', contract.savedWord, { method: 'POST', body });
+export const removeWordOccurrence = (body: Selection) => api<void>('/word-occurrences', { method: 'DELETE', body });
 
 export const aiApi = {
   explain: (body: ReviewRequest, signal: AbortSignal) => request('/ai', contract.explanation, { method: 'POST', body, signal }),
@@ -54,5 +55,12 @@ export const aiApi = {
 };
 
 export const message = (error: unknown) => error instanceof Error ? error.message : '操作失败，请重试。';
-export const articleUrl = (id: string, position?: number, page?: number) =>
-  '#reader/' + id + (position === undefined ? '' : '/' + position) + (page === undefined ? '' : '?page=' + page);
+export function articleUrl(id: string, position?: number, page?: number, source?: { start: number; end: number }) {
+  const query = new URLSearchParams();
+  if (page !== undefined) query.set('page', String(page));
+  if (source) {
+    query.set('start', String(source.start));
+    query.set('end', String(source.end));
+  }
+  return '#reader/' + id + (position === undefined ? '' : '/' + position) + (query.size ? '?' + query : '');
+}

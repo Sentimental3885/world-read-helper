@@ -120,9 +120,7 @@ function WordDisclosure({ id, open, render }: { id: string; open: boolean; rende
   useLayoutEffect(() => {
     if (open) { setRetained(true); return; }
     if (!retained) return;
-    let active = true;
-    afterMotion(region.current, () => { if (active) setRetained(false); });
-    return () => { active = false; };
+    return afterMotion(region.current, () => setRetained(false));
   }, [open, retained]);
   return <div ref={region} id={id} className="motion-disclosure" data-open={open} inert={!open}>
     {(open || retained) && render()}
@@ -146,9 +144,11 @@ function WordOccurrence({ place, term, onReturn }: {
   const start = place.firstPage;
   const end = place.lastPage;
   const pages = [...new Set([start, end])].filter((value): value is number => value !== null);
+  const selection = place.selectionStart !== null && place.selectionEnd !== null ?
+    { start: place.selectionStart, end: place.selectionEnd } : undefined;
   const link = (label: string, page?: number) => {
     const id = 'word-origin-' + place.id + '-' + (page ?? 'text');
-    return <a key={id} id={id} href={articleUrl(place.articleId!, place.position, page)} onClick={() => onReturn(id)}>{label}</a>;
+    return <a key={id} id={id} href={articleUrl(place.articleId!, place.position, page, selection)} onClick={() => onReturn(id)}>{label}</a>;
   };
   return <li className="occurrence">
     {place.form !== term && <p className="word-form muted">原文词形 <bdi lang="en">{place.form}</bdi></p>}
@@ -156,7 +156,7 @@ function WordOccurrence({ place, term, onReturn }: {
     <div className="word-citation">
       <p>{place.articleTitle}{place.articleId ? '' : '（文章已删除）'}</p>
       {place.articleId && <div className="word-source-links">
-        {link('回到段落')}
+        {link(selection ? '回到原句' : '回到段落')}
         {pages.map((page) => link('PDF 第 ' + page + ' 页', page))}
       </div>}
       {!place.articleId && start !== null && <span className="muted">
@@ -199,7 +199,7 @@ export function WordsPage() {
   }
 
   function clearFilters() {
-    captureList();
+    captureList(false);
     setSearch('');
     setMastery('');
     searchInput.current?.focus();
@@ -246,12 +246,12 @@ export function WordsPage() {
         <label>
           <span>单词或词形</span>
           <input id="word-search" ref={searchInput} type="search" value={search}
-            onChange={(event) => { captureList(); setSearch(event.target.value); }} />
+            onChange={(event) => { captureList(false); setSearch(event.target.value); }} />
         </label>
         <label>
           <span>掌握度</span>
           <select aria-label="筛选掌握度" value={mastery}
-            onChange={(event) => { captureList(); setMastery(event.target.value as Mastery | ''); }}>
+            onChange={(event) => { captureList(false); setMastery(event.target.value as Mastery | ''); }}>
             <option value="">全部</option>{masteryLevels.map((level) => <option key={level}>{level}</option>)}
           </select>
         </label>
@@ -367,6 +367,7 @@ function shiftMonth(day: string, offset: number, keepDay: boolean) {
 
 function CalendarMonth({ today, day }: { today: string; day?: string }) {
   const [selected, setSelected] = useState(() => day && isoDay(utcDay(day)) === day ? day : today);
+  const [monthDirection, setMonthDirection] = useState(0);
   const month = selected.slice(0, 7);
   const path = '/calendar?month=' + month;
   const load = useCallback(async (signal: AbortSignal) => ({
@@ -412,20 +413,21 @@ function CalendarMonth({ today, day }: { today: string; day?: string }) {
     }
   }, [ready, result.error]);
 
-  function selectDate(next: string | undefined, focus = false) {
+  function selectDate(next: string | undefined, focus = false, direction = 0) {
     if (!next) return;
     if (focus && next === selected) document.getElementById('calendar-day-' + next)?.focus();
     if (next === selected) return;
     if (focus) dateFocus.current = next;
     recordFocus.current = undefined;
     retryFocus.current = false;
+    setMonthDirection(direction);
     setSelected(next);
     history.replaceState({ ...history.state, calendarRecordFocus: undefined }, '', '#calendar?day=' + next);
   }
 
   function monthButton(offset: number) {
     const date = shiftMonth(selected, offset, false);
-    selectDate(date?.slice(0, 7) === actualToday.slice(0, 7) ? actualToday : date);
+    selectDate(date?.slice(0, 7) === actualToday.slice(0, 7) ? actualToday : date, false, offset);
   }
 
   function handleDateKey(event: React.KeyboardEvent<HTMLButtonElement>, date: string) {
@@ -454,9 +456,9 @@ function CalendarMonth({ today, day }: { today: string; day?: string }) {
       <button onClick={() => selectDate(actualToday, true)}>回到今天</button>
     </header>
     <div className="overview-content calendar-layout">
-      <div className="calendar-month">
+      <div className="calendar-month" data-month-direction={monthDirection || undefined}>
         <div className="row calendar-heading">
-          <h2 id="calendar-month-heading">{year} 年 {monthNumber} 月</h2>
+          <h2 key={month} id="calendar-month-heading">{year} 年 {monthNumber} 月</h2>
           <div className="calendar-month-controls">
             <button aria-label="上个月" disabled={!shiftMonth(selected, -1, false)} onClick={() => monthButton(-1)}>‹</button>
             <button aria-label="下个月" disabled={!shiftMonth(selected, 1, false)} onClick={() => monthButton(1)}>›</button>

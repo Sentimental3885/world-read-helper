@@ -97,6 +97,7 @@ export function createStore({ path, dictionaryPath, timezone = 'Asia/Shanghai' }
     PRAGMA user_version = 4;
     `);
     db.exec(`
+    CREATE INDEX IF NOT EXISTS occurrences_by_article_position ON occurrences(article_id, position);
     INSERT OR IGNORE INTO articles (id, title, source, kind, created_at)
       VALUES ('quick-start', '快速开始', '', 'guide', '1970-01-01T00:00:00.000Z');
     INSERT OR IGNORE INTO paragraphs (article_id, position, text) VALUES ('quick-start', 0, '${guide}');
@@ -124,6 +125,9 @@ export function createStore({ path, dictionaryPath, timezone = 'Asia/Shanghai' }
     FROM paragraphs WHERE article_id = ? AND position = ?`);
   const readFigures = db.prepare(`SELECT page, slot, rect, caption, aspect_ratio AS aspectRatio FROM article_figures
     WHERE article_id = ? ORDER BY slot, ordinal`);
+  const occurrencesByArticle = db.prepare(`SELECT id, term, position, sentence, form, sentence_offset AS sentenceOffset,
+    selection_start AS start, selection_end AS end FROM occurrences
+    WHERE article_id = ? AND position BETWEEN ? AND ?`);
   const now = () => new Date().toISOString();
 
   function transaction(action) {
@@ -145,12 +149,32 @@ export function createStore({ path, dictionaryPath, timezone = 'Asia/Shanghai' }
     return { ...row, progress, difficulty: row.difficulty ? JSON.parse(row.difficulty) : null };
   }
 
+  function occurrenceRange(row) {
+    if (row.start !== null && row.end !== null) return { position: row.position, start: row.start, end: row.end };
+    // Older records only have a sentence and form. Recover a range when the match is unique.
+    const literal = row.form.split(' ').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/'/g, "['’‘]").replace(/-/g, '[-–‑‐]')).join('\\s+');
+    const matches = [...row.sentence.matchAll(new RegExp('(?<![a-z0-9])' + literal + '(?![a-z0-9])', 'gi'))];
+    if (matches.length !== 1) return;
+    const start = row.sentenceOffset + matches[0].index;
+    return { position: row.position, start, end: start + matches[0][0].length };
+  }
+
+  function matchingOccurrences({ articleId, position, start, end }) {
+    return occurrencesByArticle.all(articleId, position, position).filter((row) => {
+      const range = occurrenceRange(row);
+      return range?.start === start && range.end === end;
+    });
+  }
+
   function article(id) {
     const metadata = summary(one.get(id));
     const paragraphs = readParagraphs.all(id).map((p) => ({ ...p, pageStarts: JSON.parse(p.pageStarts) }));
     const figures = readFigures.all(id).map(({ rect, aspectRatio, ...figure }) =>
       ({ ...figure, rect: JSON.parse(rect), ...(aspectRatio === null ? {} : { aspectRatio }) }));
-    return { ...metadata, paragraphs, figures };
+    const savedSelections = occurrencesByArticle.all(id, 0, paragraphs.length - 1)
+      .map(occurrenceRange).filter(Boolean);
+    return { ...metadata, paragraphs, figures, savedSelections };
   }
 
   function saveArticle(input) {
@@ -270,6 +294,8 @@ export function createStore({ path, dictionaryPath, timezone = 'Asia/Shanghai' }
       const term = entry?.head || raw;
       const { title } = one.get(selected.articleId);
       return transaction(() => {
+        const existing = matchingOccurrences(input)[0];
+        if (existing) return { term: existing.term };
         db.prepare(`INSERT INTO words (term, definition, created_at) VALUES (?, ?, ?)
           ON CONFLICT(term) DO UPDATE SET definition = coalesce(words.definition, excluded.definition)`)
           .run(term, entry?.definition ?? null, now());
@@ -279,6 +305,17 @@ export function createStore({ path, dictionaryPath, timezone = 'Asia/Shanghai' }
           .run(term, selected.articleId, title, selected.position, selected.firstPage, selected.lastPage,
             selected.text, selected.offset, raw, selected.selectionStart, selected.selectionEnd);
         return { term };
+      });
+    },
+    removeOccurrence(input) {
+      validateSelection(input);
+      return transaction(() => {
+        const remove = db.prepare('DELETE FROM occurrences WHERE id = ?');
+        const prune = db.prepare('DELETE FROM words WHERE term = ? AND NOT EXISTS (SELECT 1 FROM occurrences WHERE term = ?)');
+        for (const { id, term } of matchingOccurrences(input)) {
+          remove.run(id);
+          prune.run(term, term);
+        }
       });
     },
     listWords() {

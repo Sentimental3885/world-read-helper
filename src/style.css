@@ -37,7 +37,7 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--paper); color: var(--ink); font: 1rem/1.6 var(--sans); }
-.masthead, .page-content { width: min(100% - 2 * clamp(17px, 5vw, 54px), 1100px); margin-inline: auto; }
+.masthead, .page-content { width: min(100% - 2 * clamp(17px, 5vw, 54px), 1100px); margin-inline: auto; background: var(--paper); }
 .masthead { margin-top: 24px; border-top: 2px solid var(--ink); }
 .brand { display: block; width: fit-content; margin-inline: auto; text-align: center; font: 600 clamp(29px, 3.4vw, 47px)/1.12 var(--editorial); letter-spacing: -.03em; padding: 12px 0 15px; text-decoration: none; }
 .brand:hover { color: var(--accent); }
@@ -185,6 +185,7 @@ input[type="range"], input[type="checkbox"] { accent-color: var(--accent); }
 .page-links::after { content: ""; flex: 1; border-top: 1px solid var(--rule); }
 .page-link { display: block; font: .75rem var(--sans); color: var(--accent); background: transparent; border: 0; padding: 3px 0; min-height: 32px; text-decoration: underline; }
 .article-end { border-top: 1px solid var(--rule); margin-top: 26px; padding-top: 12px; justify-content: flex-end; }
+.article-end .note-error { flex-basis: 100%; text-align: end; }
 .reader-layout.with-side { display: grid; grid-template-columns: minmax(0, 1fr) minmax(360px, 41%); gap: 32px; }
 .with-side .original { align-self: start; position: sticky; top: 59px; max-height: calc(100dvh - 71px); border-left: 1px solid var(--rule); padding-left: 16px; overflow: auto; }
 .reader-pdf-dialog { width: min(880px, calc(100% - 34px)); height: calc(100dvh - 34px); max-height: calc(100dvh - 34px); padding: 0; overscroll-behavior: contain; overflow: hidden; }
@@ -197,6 +198,7 @@ input[type="range"], input[type="checkbox"] { accent-color: var(--accent); }
 .side-pages { padding-bottom: 10px; font-size: .8125rem; }
 .side-pages button { min-width: 42px; }
 .pdf-dock-preview { position: relative; }
+.pdf-dock-preview .pdf-view { min-block-size: min(30vh, 200px); }
 .pdf-dock-preview .pdf-expand { position: absolute; inset: 0; display: flex; align-items: flex-start; justify-content: flex-end; width: 100%; background: transparent; border: 0; padding: 8px; cursor: zoom-in; }
 .pdf-dock-preview .pdf-expand:hover { background: transparent; }
 .pdf-expand span { background: var(--paper); color: var(--accent); border: 1px solid var(--strong-rule); padding: 4px 8px; font-size: .8125rem; }
@@ -243,7 +245,6 @@ input[type="range"], input[type="checkbox"] { accent-color: var(--accent); }
   .reader-layout:not(.with-side) .reading .reader-index button { min-height: 33px; text-align: left; }
   .reader-layout:not(.with-side) .has-note { position: relative; }
   .with-annotation .reader-annotation { position: absolute; inset: var(--note-top, 0) auto auto calc(100% + var(--note-gap)); width: var(--note-width); margin: 0; }
-  .with-annotation .reader-annotation::before { content: ""; position: absolute; right: 100%; top: 17px; width: var(--note-gap); border-top: 1px solid var(--accent); }
 }
 dialog { color: var(--ink); background: var(--paper); border: 1px solid var(--strong-rule); box-shadow: var(--shadow); width: min(460px, calc(100% - 28px)); padding: 20px; }
 dialog::backdrop { background: #14171188; }

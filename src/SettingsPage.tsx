@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { aiProviders, isAiProvider, type AiProvider, type AiSettings } from '../shared/ai-providers';
 import type { AiConsent } from '../shared/contracts';
 import { aiApi, ApiError, api, message } from './api';
 import { ReadingSettings, type ReadingSettingsProps } from './ReadingSettings';
-import { afterOverlayExit } from './motion';
+import { afterOverlayExit, setOverlayOrigin } from './motion';
 
 type Feedback = { text: string; error?: boolean };
 const aiSettingsPath = '/ai/settings';
@@ -24,6 +24,8 @@ function AiConnection({ onActiveProvider }: { onActiveProvider: (provider?: AiPr
   const [feedback, setFeedback] = useState<Feedback>();
   const dialog = useRef<HTMLDialogElement>(null);
   const editorTrigger = useRef<HTMLButtonElement>(null);
+  const cancelEditorExit = useRef<() => void>(undefined);
+  const restoreEditorFocus = useRef(false);
   const providerSelect = useRef<HTMLSelectElement>(null);
   const modelSelect = useRef<HTMLSelectElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
@@ -44,13 +46,25 @@ function AiConnection({ onActiveProvider }: { onActiveProvider: (provider?: AiPr
 
   useEffect(() => { onActiveProvider(active?.provider); }, [active?.provider, onActiveProvider]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!editorOpen) return;
-    dialog.current?.showModal();
+    const panel = dialog.current;
+    panel?.showModal();
+    if (panel) setOverlayOrigin(panel, editorTrigger.current?.getBoundingClientRect());
     (editing ? modelSelect : providerSelect).current?.focus();
   }, [editing, editorOpen]);
 
+  useEffect(() => () => cancelEditorExit.current?.(), []);
+
+  useLayoutEffect(() => {
+    if (editorOpen || busy || !restoreEditorFocus.current) return;
+    restoreEditorFocus.current = false;
+    editorTrigger.current?.focus({ preventScroll: true });
+  }, [busy, editorOpen]);
+
   function edit(value: Draft, trigger: HTMLButtonElement) {
+    cancelEditorExit.current?.();
+    restoreEditorFocus.current = false;
     editorTrigger.current = trigger;
     setKey('');
     setFeedback(undefined);
@@ -60,11 +74,11 @@ function AiConnection({ onActiveProvider }: { onActiveProvider: (provider?: AiPr
 
   function closeEditor() {
     dialog.current?.close();
+    restoreEditorFocus.current = true;
     setEditorOpen(false);
-    afterOverlayExit(dialog.current, () => setDraft(undefined));
+    cancelEditorExit.current = afterOverlayExit(dialog.current, () => setDraft(undefined));
     setKey('');
     setFeedback(undefined);
-    requestAnimationFrame(() => editorTrigger.current?.focus());
   }
 
   async function change(action: 'save' | 'remove' | 'test' | 'activate', id?: string) {
@@ -120,6 +134,7 @@ function AiConnection({ onActiveProvider }: { onActiveProvider: (provider?: AiPr
       </div>
     </div>}
     <dialog ref={dialog} className="settings-profile-dialog" aria-labelledby="ai-profile-heading"
+      inert={!editorOpen} aria-hidden={editorOpen ? undefined : true}
       onCancel={(event) => { event.preventDefault(); if (!busy) closeEditor(); }}>
       <h2 id="ai-profile-heading">{editing ? '编辑 AI 配置' : '新增 AI 配置'}</h2>
       {draft && <form className="settings-form" onSubmit={(event) => { event.preventDefault(); void change('save'); }}>
@@ -149,7 +164,9 @@ function AiConnection({ onActiveProvider }: { onActiveProvider: (provider?: AiPr
         {feedback && <p className="settings-feedback" role={feedback.error ? 'alert' : 'status'}>{feedback.text}</p>}
         <div className="settings-actions dialog-actions">
           <button type="button" onClick={closeEditor} disabled={busy}>取消</button>
-          <button className="primary" disabled={busy || !draft.model.trim() || (!draft.id && !key.trim())}>保存配置</button>
+          <button className="primary" aria-disabled={busy} disabled={!draft.model.trim() || (!draft.id && !key.trim())}>
+            {busy ? '正在保存…' : feedback?.error ? '重试保存配置' : '保存配置'}
+          </button>
         </div>
       </form>}
     </dialog>

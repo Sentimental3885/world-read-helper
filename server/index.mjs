@@ -59,6 +59,10 @@ app.put('/api/preferences', (req, res) => {
 app.get('/api/dictionary', (req, res) => res.json(store.lookup(req.query.term)));
 app.get('/api/words', (_req, res) => res.json(store.listWords()));
 app.post('/api/words', (req, res) => sendJson(res, contract.savedWord, store.addWord(req.body)));
+app.delete('/api/word-occurrences', (req, res) => {
+  store.removeOccurrence(req.body);
+  res.sendStatus(204);
+});
 app.patch('/api/words/:term', (req, res) => {
   store.setMastery(req.params.term, req.body?.mastery);
   res.sendStatus(204);

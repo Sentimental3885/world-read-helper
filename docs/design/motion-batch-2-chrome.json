@@ -1,0 +1,15 @@
+{
+  "chrome": "158.0.8127.108",
+  "transition": {
+    "duration": 180,
+    "x": 638.880615234375,
+    "destination": 768
+  },
+  "singleIndicator": true,
+  "lastClickWon": true,
+  "mastheadStable": true,
+  "readerAndHistorySkippedSnapshot": true,
+  "narrowAligned": true,
+  "firstResizeFrameNoOverflow": true,
+  "reduced": true
+}

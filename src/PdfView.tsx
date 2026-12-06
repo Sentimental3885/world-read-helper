@@ -45,8 +45,8 @@ function PdfCanvas({ document, page, overlay, maxSide }: {
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const queue = useRef(Promise.resolve());
-  const [rendered, setRendered] = useState<{ document: PDFDocumentProxy; page: number; status: string }>();
-  const current = rendered?.document === document && rendered.page === page ? rendered : undefined;
+  const [rendered, setRendered] = useState<{ document: PDFDocumentProxy; page: number; maxSide: number; status: string }>();
+  const current = rendered?.document === document && rendered.page === page && rendered.maxSide === maxSide ? rendered : undefined;
   const status = current?.status ?? '正在渲染原页…';
   useEffect(() => {
     const controller = new AbortController();
@@ -58,14 +58,14 @@ function PdfCanvas({ document, page, overlay, maxSide }: {
       if (controller.signal.aborted) return;
       try {
         await pdf.drawPage(document, page, canvas, maxSide, controller.signal);
-        if (!controller.signal.aborted) setRendered({ document, page, status: '' });
+        if (!controller.signal.aborted) setRendered({ document, page, maxSide, status: '' });
       } catch (error) {
-        if (!controller.signal.aborted) setRendered({ document, page, status: pdf.pdfError(error) });
+        if (!controller.signal.aborted) setRendered({ document, page, maxSide, status: pdf.pdfError(error) });
       }
     }
     // Wait for the cancelled render to release the canvas before drawing the next page.
     queue.current = queue.current.then(render).catch(() => {
-      if (!controller.signal.aborted) setRendered({ document, page, status: '无法加载 PDF 渲染器。' });
+      if (!controller.signal.aborted) setRendered({ document, page, maxSide, status: '无法加载 PDF 渲染器。' });
     });
     return () => controller.abort();
   }, [document, page, maxSide]);

@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-motion="quiet">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Quiet Editorial Motion · 外刊学习助手</title>
+  <link rel="stylesheet" href="motion.css">
+  <script defer src="exploration.js"></script>
+</head>
+<body>
+  <header class="lab-header">
+    <div><p class="lab-name">外刊学习助手 / 动效实验</p><h1>Quiet Editorial Motion</h1></div>
+    <div class="lab-controls" aria-label="预览选项">
+      <label>全局节奏
+        <select id="pace">
+          <option value="quiet">A · 紧凑</option>
+          <option value="measured">B · 舒缓</option>
+          <option value="off">无过渡</option>
+          <option value="reduce">减少动态效果</option>
+        </select>
+      </label>
+      <label>画幅
+        <select id="size">
+          <option value="desktop">桌面</option>
+          <option value="phone">手机 · 390 px</option>
+        </select>
+      </label>
+      <button id="theme" type="button" aria-pressed="false">深色</button>
+    </div>
+  </header>
+  <nav class="lab-index" aria-label="实验目录">
+    <button type="button" data-demo="navigation">01 导航与转场</button>
+    <button type="button" data-demo="signature" aria-current="true">02 页边批注</button>
+    <button type="button" data-demo="inline">03 行间批注</button>
+    <button type="button" data-demo="pdf">04 PDF 原页</button>
+    <button type="button" data-demo="micro">05 控件与反馈</button>
+  </nav>
+  <div class="lab-description">
+    <p id="instructions">双击单词或拖选正文，比较从选区到批注的连接线。</p>
+    <button type="button" id="rapid">演示快速连查</button>
+  </div>
+  <p class="parameters" id="parameters"></p>
+  <div class="signature-controls" aria-label="连接线对比">
+    <label>连接线
+      <select id="connector-style">
+        <option value="original">A · 原版</option>
+        <option value="smooth">B · 平滑 200 ms</option>
+        <option value="gentle" selected>C · 柔和 240 ms</option>
+      </select>
+    </label>
+    <label>播放速度
+      <select id="connector-speed">
+        <option value="1">正常 · 1×</option>
+        <option value="4">慢放 · ¼×</option>
+      </select>
+    </label>
+    <button type="button" id="connector-replay">重播入场</button>
+    <button type="button" id="connector-async">模拟异步长释义</button>
+    <p class="connector-parameters" id="connector-parameters"></p>
+  </div>
+  <noscript><p class="parameters">请启用 JavaScript 后操作动效实验。</p></noscript>
+
+  <main id="stage" class="stage" data-size="desktop" data-demo="signature" aria-label="交互动效预览">
+    <header class="masthead">
+      <div class="mast-title">外刊学习助手</div>
+      <nav id="app-nav" aria-label="预览主导航">
+        <button type="button" data-page="shelf">书架</button>
+        <button type="button" data-page="reader" aria-current="page">阅读器</button>
+        <button type="button" data-page="words">生词本</button>
+        <button type="button" data-page="calendar">打卡日历</button>
+        <button type="button" data-page="settings">设置</button>
+        <span id="nav-rule" aria-hidden="true"></span>
+      </nav>
+    </header>
+    <div id="page-area" class="page-area" tabindex="-1"></div>
+    <template id="reader-template">
+      <section class="reader-page">
+        <div class="reader-controls">
+          <span class="muted">第 1 页 / 共 2 页</span>
+          <div class="actions">
+            <button type="button" data-pdf aria-expanded="false" aria-controls="pdf-dock">查看 PDF 原页</button>
+            <button type="button" class="typography-toggle" aria-expanded="false" aria-controls="typography-panel">排版</button>
+          </div>
+          <div class="typography" id="typography-panel" hidden inert role="group" aria-label="排版微调">
+            <label>字号 <input data-font-size type="range" min="17" max="24" value="20"></label>
+            <label class="signature-leading">行高 <input type="range" min="1.5" max="2.1" step=".05" value="1.75"></label>
+          </div>
+        </div>
+        <div class="reader-grid">
+          <article class="reading-copy" id="reading-copy" lang="en" tabindex="0" aria-label="Trees in the City">
+            <p class="metadata">A Reading Journal <span>第 1 页</span></p>
+            <h2>Trees in the City</h2>
+            <div class="paragraph"><span data-term="planted">The cities planted trees to keep their parks cool.</span><div class="inline-slot"></div> <span data-term="energy">Trees can also cut energy use on hot summer days.</span><div class="inline-slot"></div></div>
+            <div class="paragraph"><span data-term="residents">Residents checked where the first trees would grow.</span><div class="inline-slot"></div> <span>Then the council chose six public parks for the work.</span><div class="inline-slot"></div></div>
+            <p class="source-line">Trees in the City <span>·</span> p. 1</p>
+            <div class="lookup-controls" aria-label="查词快捷入口">
+              <button type="button" data-lookup="planted" lang="en">planted</button>
+              <button type="button" data-lookup="energy" lang="en">energy</button>
+              <button type="button" data-lookup="residents" lang="en">residents</button>
+              <span class="muted">选词后可按 Alt+L</span>
+            </div>
+          </article>
+          <div class="note-column" data-note-column></div>
+          <svg class="connector" aria-hidden="true"><path pathLength="1"></path></svg>
+          <aside id="pdf-dock" class="pdf-dock" hidden inert aria-label="PDF 原页侧栏">
+            <div class="source-toolbar"><strong>PDF 原页 · 第 1 页</strong><button type="button" data-close-pdf>关闭原页</button></div>
+            <div class="pdf-sheet"><img src="source-page.png" alt="Trees in the City，原始 PDF 第 1 页"></div>
+            <button type="button" class="enlarge">查看原页大图</button>
+          </aside>
+        </div>
+        <p class="sr-only reader-status" role="status"></p>
+      </section>
+    </template>
+    <template id="note-template">
+      <div class="note-reveal" hidden inert>
+        <aside class="note" aria-labelledby="note-title">
+          <div class="note-head"><span>语境批注</span><button type="button" class="note-close" aria-label="关闭批注">×</button></div>
+          <h3 id="note-title" tabindex="-1" lang="en"></h3>
+          <p class="definition"></p>
+          <figure><figcaption>英文原句</figcaption><blockquote lang="en"></blockquote></figure>
+          <div class="note-source"><button type="button" class="return-sentence">定位原句</button><button type="button" data-pdf>核对 PDF 第 1 页</button></div>
+          <div class="note-actions"><button type="button" class="primary save-word" aria-pressed="false">收藏到生词本</button><button type="button" class="continue">继续阅读</button></div>
+        </aside>
+      </div>
+    </template>
+    <template id="micro-template">
+      <section class="micro">
+        <h2>控件与业务反馈</h2>
+        <div class="micro-row"><h3>生词与阅读完成</h3><div class="actions">
+          <button type="button" class="primary" data-micro="save" aria-pressed="false">收藏到生词本</button>
+          <button type="button" data-micro="finish" aria-pressed="false">读完并打卡</button>
+        </div><p class="muted micro-result" role="status"></p></div>
+        <div class="micro-row">
+          <h3><button type="button" data-disclose aria-expanded="false" aria-controls="sample-disclosure">原句出处 <span aria-hidden="true">⌄</span></button></h3>
+          <div class="disclose" id="sample-disclosure" hidden inert><p lang="en">The cities <mark>planted</mark> trees to keep their parks cool.</p></div>
+        </div>
+        <div class="micro-row"><h3>导入状态</h3>
+          <div class="actions"><button type="button" data-micro="next">下一步</button><button type="button" data-micro="fail">演示失败</button><button type="button" data-micro="reset">重置</button></div>
+          <p class="import-label" role="status">已选择 PDF</p><p class="import-error" role="alert" hidden>读取 PDF 失败。可重试当前步骤。</p>
+          <div class="progress-track"><progress value="0" max="2" aria-label="已提取页数"></progress><span aria-hidden="true"></span></div>
+          <p class="muted">实验状态由按钮推进，每次前进一步。</p>
+        </div>
+      </section>
+    </template>
+    <dialog id="pdf-dialog" aria-labelledby="pdf-title" aria-hidden="true" inert>
+      <div class="source-toolbar"><h2 id="pdf-title">PDF 原页 · 第 1 页</h2><button type="button" id="close-dialog" autofocus>关闭原页</button></div>
+      <div class="pdf-sheet"><img src="source-page.png" alt="Trees in the City，原始 PDF 第 1 页"></div>
+    </dialog>
+  </main>
+  <footer>样文与原页来自项目浏览器验收样本。实验状态仅在当前页面生效。</footer>
+</body>
+</html>
